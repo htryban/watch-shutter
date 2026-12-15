@@ -14,4 +14,7 @@ object Prefs {
     /** Show the phone camera on the watch during the countdown (and the photo afterwards). */
     fun preview(c: Context) = sp(c).getBoolean("preview", true)
     fun setPreview(c: Context, v: Boolean) = sp(c).edit().putBoolean("preview", v).apply()
+    /** Viewfinder zoom: 0 fill the round screen, 1 medium, 2 whole phone screen. */
+    fun zoom(c: Context) = sp(c).getInt("zoom", 1)
+    fun setZoom(c: Context, v: Int) = sp(c).edit().putInt("zoom", v).apply()
 }

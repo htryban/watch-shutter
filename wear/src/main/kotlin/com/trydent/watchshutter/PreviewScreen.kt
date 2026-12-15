@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +88,7 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     var flash by remember { mutableIntStateOf(-2) }
     // H.264 mode: the phone announced a video size ('M'); null while it sends JPEG frames.
     var videoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var zoom by remember { mutableIntStateOf(Prefs.zoom(ctx)) }
     val decoder = remember {
         VideoDecoder(
             onFrame = { noCamera = false; if (phase == Phase.Connecting) phase = Phase.Framing },
@@ -199,12 +201,13 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
       val pageHeight = maxHeight
       Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = phase == Phase.Framing).rotaryScrollable(RotaryScrollableDefaults.behavior(scroll), focus)) {
     Box(Modifier.fillMaxWidth().height(pageHeight)) {
-        // Hardware-decoded viewfinder (centre-cropped to fill, like ContentScale.Crop for the JPEG frames).
-        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        // Hardware-decoded viewfinder, scaled by [zoom] (fill / medium / whole screen); tap the preview to cycle.
+        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()
+            .clickable(enabled = phase != Phase.Review, indication = null, interactionSource = null) { zoom = (zoom + 1) % 3; Prefs.setZoom(ctx, zoom) }) {
             val density = LocalDensity.current
             val vs = videoSize
             val (cw, ch) = if (vs == null) 1.dp to 1.dp else {
-                val sc = maxOf(constraints.maxWidth.toFloat() / vs.first, constraints.maxHeight.toFloat() / vs.second)
+                val sc = zoomScale(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), vs.first.toFloat(), vs.second.toFloat(), zoom)
                 with(density) { (vs.first * sc).toDp() to (vs.second * sc).toDp() }
             }
             AndroidView(
@@ -231,7 +234,7 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
         if (shown != null && !(noCamera && phase != Phase.Review) && (videoSize == null || phase == Phase.Review)) {
             Image(
                 shown.asImageBitmap(), null, Modifier.fillMaxSize(),
-                contentScale = if (phase == Phase.Review) ContentScale.Fit else ContentScale.Crop,
+                contentScale = if (phase == Phase.Review) ContentScale.Fit else ZoomScale(zoom),
             )
         }
         val centered = when {
@@ -296,5 +299,20 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
         FilledTonalButton({ previewOn = !previewOn; Prefs.setPreview(ctx, previewOn) }, rowMod) { Text(if (previewOn) "Preview: on" else "Preview: off", maxLines = 1) }
     }
       }
+    }
+}
+
+/** Scale for the viewfinder: 0 fills the screen (crop), 2 shows the whole phone screen (fit), 1 is halfway between. */
+private fun zoomScale(boxW: Float, boxH: Float, w: Float, h: Float, zoom: Int): Float {
+    val fill = maxOf(boxW / w, boxH / h)
+    val fit = minOf(boxW / w, boxH / h)
+    return when (zoom) { 0 -> fill; 2 -> fit; else -> kotlin.math.sqrt(fill * fit) }
+}
+
+/** The same zoom levels for the JPEG fallback frames. */
+private class ZoomScale(val zoom: Int) : ContentScale {
+    override fun computeScaleFactor(srcSize: androidx.compose.ui.geometry.Size, dstSize: androidx.compose.ui.geometry.Size): androidx.compose.ui.layout.ScaleFactor {
+        val s = zoomScale(dstSize.width, dstSize.height, srcSize.width, srcSize.height, zoom)
+        return androidx.compose.ui.layout.ScaleFactor(s, s)
     }
 }
