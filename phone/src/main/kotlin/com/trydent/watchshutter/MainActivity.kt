@@ -27,6 +27,27 @@ class MainActivity : Activity() {
         button("Test: 3 s photo") {
             Thread { val r = CameraLauncher.launch(this, ShutterRequest(3, front = false, video = false)); runOnUiThread { status.append("\nTest: $r") } }.start()
         }
+        button("Test: 3 s photo + preview to files") {
+            val dir = java.io.File(getExternalFilesDir(null), "preview-test").apply { deleteRecursively() }
+            Thread {
+                val req = ShutterRequest(3, front = false, video = false, preview = true)
+                val r = CameraLauncher.launch(this, req)
+                if (r is CameraLauncher.Result.Started) PreviewSession.startToDir(applicationContext, dir, req)
+                runOnUiThread { status.append("\nTest: $r (frames in $dir)") }
+            }.start()
+        }
+        button("Test: open camera + live preview to files") {
+            val dir = java.io.File(getExternalFilesDir(null), "live-test").apply { deleteRecursively() }
+            Thread {
+                val r = CameraLauncher.openForFraming()
+                if (r is CameraLauncher.Result.Started) PreviewSession.startToDir(applicationContext, dir, null)
+                runOnUiThread { status.append("\nLive: $r") }
+            }.start()
+        }
+        button("Test: fire 3 s into live session") {
+            val ok = PreviewSession.fire(ShutterRequest(3, front = false, video = false, preview = true))
+            status.append("\nFire: $ok")
+        }
         setContentView(root)
     }
 

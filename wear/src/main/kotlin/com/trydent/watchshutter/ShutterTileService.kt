@@ -68,13 +68,14 @@ class ShutterTileService : TileService() {
                     ).build()
             ).build()
 
-    private fun launch(delay: Int?): ModifiersBuilders.Clickable {
+    private fun launch(delay: Int?, live: Boolean = false): ModifiersBuilders.Clickable {
         val a = ActionBuilders.AndroidActivity.Builder()
             .setPackageName(packageName)
             .setClassName(MainActivity::class.java.name)
         if (delay != null) a.addKeyToExtraMapping("delay", ActionBuilders.intExtra(delay))
+        if (live) a.addKeyToExtraMapping("live", ActionBuilders.booleanExtra(true))
         return ModifiersBuilders.Clickable.Builder()
-            .setId("go${delay ?: "app"}")
+            .setId("go${delay ?: if (live) "live" else "app"}")
             .setOnClick(ActionBuilders.LaunchAction.Builder().setAndroidActivity(a.build()).build())
             .build()
     }
@@ -99,7 +100,7 @@ class ShutterTileService : TileService() {
             .addContent(spacer())
             .addContent(row(button("Back", !front, load("back"), 1f), button("Front", front, load("front"), 1f)))
             .addContent(spacer())
-            .addContent(row(button("More...", false, launch(null), 1f)))
+            .addContent(row(button("Preview", false, launch(null, live = true), 1f), button("More...", false, launch(null), 1f)))
             .build()
     }
 }

@@ -2,7 +2,7 @@ package com.trydent.watchshutter
 
 import android.content.Context
 
-/** Last-used camera facing, shared by the tile and the app. */
+/** Last-used settings, shared by the tile and the app. */
 object Prefs {
     private fun sp(c: Context) = c.getSharedPreferences("shutter", Context.MODE_PRIVATE)
     fun front(c: Context) = sp(c).getBoolean("front", false)
@@ -11,4 +11,7 @@ object Prefs {
     fun setVideo(c: Context, v: Boolean) = sp(c).edit().putBoolean("video", v).apply()
     fun delay(c: Context) = sp(c).getInt("delay", 5)
     fun setDelay(c: Context, v: Int) = sp(c).edit().putInt("delay", v).apply()
+    /** Show the phone camera on the watch during the countdown (and the photo afterwards). */
+    fun preview(c: Context) = sp(c).getBoolean("preview", true)
+    fun setPreview(c: Context, v: Boolean) = sp(c).edit().putBoolean("preview", v).apply()
 }

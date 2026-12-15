@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Package visibility so the status screen can tell whether the Moto camera is there. -->
     <queries>
         <package android:name="com.motorola.camera5" />
@@ -20,6 +24,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Keeps the app awake (not frozen) while the watch preview streams. -->
+        <service
+            android:name=".PreviewService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Streams the camera screen to a paired watch while a timed photo is set up" />
+        </service>
 
         <!-- Woken by Play services when the watch sends a message to this package. -->
         <service

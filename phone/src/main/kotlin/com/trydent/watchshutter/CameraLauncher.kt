@@ -44,6 +44,12 @@ object CameraLauncher {
         return startAsRoot(intent)
     }
 
+    /** Opens the camera normally (no timer), for framing before the shot. */
+    fun openForFraming(): Result {
+        val out = Root.exec("monkey -p $CAMERA_PKG -c android.intent.category.LAUNCHER 1")
+        return if (out.contains("Events injected: 1")) Result.Started else Result.Failed(out.lineSequence().lastOrNull { it.isNotBlank() } ?: "camera did not open")
+    }
+
     private fun startAsRoot(intent: Intent): Result {
         val cmd = buildString {
             append("am start --user 0 -n ").append(intent.component!!.flattenToShortString())

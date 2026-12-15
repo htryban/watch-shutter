@@ -17,8 +17,16 @@ object PhoneLink {
         data class Error(val why: String) : Outcome
     }
 
-    /** Sends the request to the nearest phone running the app and waits for its reply. */
-    suspend fun send(ctx: Context, req: ShutterRequest): Outcome {
+    /** Fire-and-forget message (stop / cancel / fire) to the phone; false if it is not reachable. */
+    suspend fun post(ctx: Context, path: String, data: ByteArray = ByteArray(0)): Boolean = try {
+        val app = ctx.applicationContext
+        val info = Wearable.getCapabilityClient(app).getCapability(ShutterRequest.CAPABILITY, CapabilityClient.FILTER_REACHABLE).await()
+        val node = info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull()
+        if (node == null) false else { Wearable.getMessageClient(app).sendMessage(node.id, path, data).await(); true }
+    } catch (e: Exception) { false }
+
+    /** Sends the request to the nearest phone running the app and waits for its reply. [path] is "/shutter" or "/shutter/live". */
+    suspend fun send(ctx: Context, req: ShutterRequest, path: String = ShutterRequest.PATH): Outcome {
         val app = ctx.applicationContext
         val node = try {
             val info = Wearable.getCapabilityClient(app)
@@ -35,7 +43,7 @@ object PhoneLink {
         }
         client.addListener(listener)
         try {
-            client.sendMessage(node.id, ShutterRequest.PATH, req.encode()).await()
+            client.sendMessage(node.id, path, req.encode()).await()
             val text = withTimeoutOrNull(6000) { reply.await() } ?: return Outcome.Error("Phone did not answer")
             return when {
                 text == "ok" -> Outcome.Ok

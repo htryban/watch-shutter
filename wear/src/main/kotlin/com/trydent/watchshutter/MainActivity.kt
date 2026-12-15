@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -44,17 +45,41 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val quick = intent.getIntExtra("delay", 0)
+        val live = intent.getBooleanExtra("live", false)
         setContent {
             MaterialTheme {
                 AppScaffold {
-                    if (quick > 0) QuickSend(quick, onDone = { finish() }) else Controls()
+                    var screen by remember {
+                        mutableStateOf<Screen>(when {
+                            live -> Screen.Preview(PreviewStart.Live(Prefs.front(this@MainActivity), Prefs.video(this@MainActivity)))
+                            quick > 0 && Prefs.preview(this@MainActivity) -> Screen.Preview(PreviewStart.Timed(ShutterRequest(quick, Prefs.front(this@MainActivity), Prefs.video(this@MainActivity))))
+                            quick > 0 -> Screen.Quick(quick)
+                            else -> Screen.Controls
+                        })
+                    }
+                    var run by remember { mutableIntStateOf(0) }
+                    // Back to the menu if we were opened as a menu, otherwise leave.
+                    val home = if (quick > 0 || live) null else Screen.Controls
+                    when (val sc = screen) {
+                        is Screen.Quick -> QuickSend(sc.seconds, onDone = { finish() })
+                        Screen.Controls -> Controls(onPreview = { screen = it })
+                        is Screen.Preview -> key(run) {
+                            PreviewScreen(sc.start, onDone = { if (home != null) screen = home else finish() }, onAgain = { run++ })
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-private fun buzz(ctx: Context, ok: Boolean) {
+private sealed interface Screen {
+    data class Quick(val seconds: Int) : Screen
+    data object Controls : Screen
+    data class Preview(val start: PreviewStart) : Screen
+}
+
+internal fun buzz(ctx: Context, ok: Boolean) {
     val v = (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
     v.vibrate(
         if (ok) VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE)
@@ -88,12 +113,13 @@ private fun QuickSend(seconds: Int, onDone: () -> Unit) {
 private fun Modifier.padding16() = this.then(Modifier.padding(16.dp))
 
 @Composable
-private fun Controls() {
+private fun Controls(onPreview: (Screen) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var seconds by remember { mutableIntStateOf(Prefs.delay(ctx)) }
     var front by remember { mutableStateOf(Prefs.front(ctx)) }
     var video by remember { mutableStateOf(Prefs.video(ctx)) }
+    var preview by remember { mutableStateOf(Prefs.preview(ctx)) }
     var status by remember { mutableStateOf("") }
     val state = rememberScalingLazyListState()
 
@@ -118,9 +144,12 @@ private fun Controls() {
             }
             item { FilledTonalButton({ front = !front; Prefs.setFront(ctx, front) }, Modifier.fillMaxWidth()) { Text(if (front) "Front camera" else "Back camera") } }
             item { FilledTonalButton({ video = !video; Prefs.setVideo(ctx, video) }, Modifier.fillMaxWidth()) { Text(if (video) "Video" else "Photo") } }
+            item { FilledTonalButton({ preview = !preview; Prefs.setPreview(ctx, preview) }, Modifier.fillMaxWidth()) { Text(if (preview) "Preview: on" else "Preview: off") } }
+            item { FilledTonalButton({ onPreview(Screen.Preview(PreviewStart.Live(front, video))) }, Modifier.fillMaxWidth()) { Text("Frame the shot") } }
             item {
                 Button({
                     Prefs.setDelay(ctx, seconds)
+                    if (preview) { onPreview(Screen.Preview(PreviewStart.Timed(ShutterRequest(seconds, front, video)))); return@Button }
                     status = "Sending..."
                     scope.launch {
                         val o = PhoneLink.send(ctx, ShutterRequest(seconds, front, video))

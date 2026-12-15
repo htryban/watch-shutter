@@ -4,11 +4,29 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 
-/** Receives "/shutter" from the watch, fires the camera, and replies with the outcome. */
+/** Receives "/shutter" from the watch, fires the camera, and replies with the outcome; also preview stop/cancel. */
 class ShutterListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
-        if (event.path != ShutterRequest.PATH) return
-        val reply = when (val req = ShutterRequest.decode(event.data)) {
+        when (event.path) {
+            PreviewProtocol.PATH_STOP -> return PreviewSession.stop()
+            PreviewProtocol.PATH_CANCEL -> return PreviewSession.cancel()
+            PreviewProtocol.PATH_LIVE -> {
+                val r = CameraLauncher.openForFraming()
+                val reply = if (r is CameraLauncher.Result.Failed) "error:${r.why}" else "ok"
+                Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, ShutterRequest.PATH_RESULT, reply.toByteArray())
+                if (reply == "ok") PreviewSession.startForWatch(this, event.sourceNodeId, null)
+                return
+            }
+            PreviewProtocol.PATH_FIRE -> {
+                val r = ShutterRequest.decode(event.data)
+                if (r != null && PreviewSession.fire(r)) return
+                // No live session any more: behave like a normal request.
+            }
+            ShutterRequest.PATH -> {}
+            else -> return
+        }
+        val req = ShutterRequest.decode(event.data)?.let { if (event.path == PreviewProtocol.PATH_FIRE) it.copy(preview = true) else it }
+        val reply = when (req) {
             null -> "error:bad request"
             else -> when (val r = CameraLauncher.launch(this, req)) {
                 CameraLauncher.Result.Started -> "ok"
@@ -16,5 +34,7 @@ class ShutterListenerService : WearableListenerService() {
             }
         }
         Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, ShutterRequest.PATH_RESULT, reply.toByteArray())
+        // The session runs on its own thread (a few seconds to ~40 s) and always ends by itself.
+        if (req != null && req.preview && reply == "ok") PreviewSession.startForWatch(this, event.sourceNodeId, req)
     }
 }

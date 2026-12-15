@@ -20,6 +20,27 @@ countdown:
 Both modules use the application ID `com.trydent.watchshutter` and the same signing key, which the
 Data Layer requires.
 
+### Live preview and photo review
+
+With "Preview: on" (the default, in the watch app) the watch shows what the phone camera sees:
+
+- Tapping 3 s / 10 s on the tile opens a full-screen viewfinder with the countdown over it and a Cancel button
+  (Cancel presses Back on the phone's camera, which aborts the countdown and leaves the camera open).
+- "Preview" on the tile, or "Frame the shot" in the app, opens the Moto camera without a timer and streams it, so you
+  can frame yourself first; then press 3 s or 10 s on the watch to start the countdown.
+- A few seconds after the shot the watch shows the new photo (about 450 px) with Done and Again. Video shots skip
+  the review. With "Preview: off" the old send-and-close path is used.
+
+How it works: the phone keeps one root shell and runs `screencap -d <id>` (raw RGBA, about 130-200 ms a frame) on request,
+crops it to at most 4:3 around the centre, scales it to 320 px wide and sends JPEG (quality 60) frames over a Wear
+`ChannelClient` stream, about 4 fps. A frame is only requested after the previous one was sent, so nothing queues;
+if sends get slow (Bluetooth) the width and quality step down to 128 px. Of the foldable's two panels the one whose
+`dumpsys display` state is ON is captured. Frames are only sent while `com.motorola.camera5` is the resumed activity;
+otherwise the watch shows "Camera not open on the phone". Streaming stops when the shot fires, the watch screen closes,
+Cancel is pressed, or after 30 s (120 s when only framing). A foreground-service notification keeps the app from being
+frozen meanwhile. The photo is found by polling DCIM/Camera (including the camera's `.pending-*` files) for a file newer
+than the request.
+
 ### Starting the camera from the background
 
 The Moto camera's timed-capture entry point (`com.motorola.camera.LaunchAction`) requires

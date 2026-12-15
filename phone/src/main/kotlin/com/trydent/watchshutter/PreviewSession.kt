@@ -1,0 +1,246 @@
+package com.trydent.watchshutter
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.SystemClock
+import android.util.Log
+import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.wearable.Wearable
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * One live preview + photo review run, started right after the camera was launched. At most one at a time.
+ *
+ * Streams viewfinder frames to the watch until the shutter fires (delay + a margin), the watch goes away, the user
+ * cancels, or [HARD_LIMIT_MS] passes. Then it looks for the new photo, sends a small copy, and closes. The capture
+ * loop is a plain thread that always ends; it is never left running.
+ */
+class PreviewSession private constructor(
+    initial: ShutterRequest?,
+    private val openSink: () -> Sink,
+) {
+    /** Where frames go: the watch channel, or a directory for the on-phone test. */
+    interface Sink : java.io.Closeable {
+        val out: DataOutputStream
+    }
+
+    @Volatile private var stopped = false
+    @Volatile private var cancelled = false
+    /** The shot being counted down; null while only framing (live mode). */
+    private var req: ShutterRequest? = initial
+    @Volatile private var pendingFire: ShutterRequest? = null
+    private val thread = Thread(::run, "ws-preview")
+
+    private fun run() {
+        val t0 = SystemClock.elapsedRealtime()
+        var shotT0 = t0
+        var sinceSec = System.currentTimeMillis() / 1000 - 2
+        var sink: Sink? = null
+        var grab: ScreenGrabber? = null
+        var end = "timeout"
+        try {
+            sink = openSink()
+            val out = sink.out
+            req?.let { PreviewProtocol.write(out, PreviewProtocol.START, (it.delaySeconds * 1000).toString().toByteArray()) }
+            grab = ScreenGrabber()
+            Log.i(TAG, "streaming display ${grab.displayId}")
+            var level = 0
+            var fast = 0
+            var frames = 0
+            var bytes = 0L
+            var cameraOpen = false
+            var lastCheck = 0L
+            var notified = false
+            while (!stopped) {
+                val t = SystemClock.elapsedRealtime()
+                pendingFire?.let { f ->
+                    pendingFire = null
+                    val r = CameraLauncher.launch(appCtx, f)
+                    if (r is CameraLauncher.Result.Failed) { end = "error:${r.why}"; break }
+                    req = f; shotT0 = SystemClock.elapsedRealtime(); sinceSec = System.currentTimeMillis() / 1000 - 2
+                    PreviewProtocol.write(out, PreviewProtocol.START, (f.delaySeconds * 1000).toString().toByteArray())
+                }
+                val r = req
+                val limit = if (r == null) LIVE_LIMIT_MS - (t - t0) else minOf(r.delaySeconds * 1000L + SHUTTER_MARGIN_MS, HARD_LIMIT_MS) - (t - shotT0)
+                if (limit <= 0) break
+                // Only the Moto camera in front is worth streaming; checked about once a second.
+                if (t - lastCheck > CAMERA_CHECK_MS) {
+                    lastCheck = t
+                    val open = grab.cameraOpen()
+                    if (open != cameraOpen || !notified) {
+                        cameraOpen = open; notified = true
+                        if (!open) PreviewProtocol.write(out, PreviewProtocol.NO_CAMERA, ByteArray(0))
+                        Log.i(TAG, "camera open=$open")
+                    }
+                }
+                if (!cameraOpen) { Thread.sleep(250); continue }
+                val (w, q) = LEVELS[level]
+                val jpg = grab.grab(w, q) ?: break
+                val tSend = SystemClock.elapsedRealtime()
+                PreviewProtocol.write(out, PreviewProtocol.FRAME, jpg)
+                val now = SystemClock.elapsedRealtime()
+                frames++; bytes += jpg.size
+                // The Bluetooth link is slow: back off when a send is slow, creep back up when it is fast.
+                val sendMs = now - tSend
+                if (sendMs > 350 && level < LEVELS.lastIndex) { level++; fast = 0 }
+                else if (sendMs < 100 && ++fast >= 6 && level > 0) { level--; fast = 0 }
+                if (frames % 5 == 1) Log.i(TAG, "frame $frames ${w}px ${jpg.size}B cap=${tSend - t}ms send=${sendMs}ms level=$level")
+                val rest = FRAME_INTERVAL_MS - (now - t)
+                if (rest > 0) Thread.sleep(rest)
+            }
+            val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
+            Log.i(TAG, "stream done: $frames frames, ${bytes / 1024} KB in ${"%.1f".format(secs)} s (%.1f fps)".format(frames / secs))
+            grab.close(); grab = null
+            val r = req
+            if (!end.startsWith("error")) end = when {
+                cancelled -> "cancelled"
+                stopped -> "stopped"
+                r == null -> "timeout"
+                r.video -> "video"
+                else -> {
+                    val photo = findPhoto(sinceSec)
+                    if (photo != null) { PreviewProtocol.write(out, PreviewProtocol.PHOTO, photo); "photo" } else "nophoto"
+                }
+            }
+            if (end != "stopped") PreviewProtocol.write(out, PreviewProtocol.END, end.toByteArray())
+        } catch (e: Exception) {
+            Log.w(TAG, "session ended: $e")
+        } finally {
+            Log.i(TAG, "end=$end")
+            runCatching { grab?.close() }
+            runCatching { sink?.close() }
+            if (current === this) { current = null; PreviewService.stop(appCtx) }
+        }
+    }
+
+    /** (The Moto camera leaves a fresh photo as ".pending-*" for a long while, so those count too.)
+     *  Polls DCIM/Camera for a photo newer than the request, waits until its size settles, returns a ~450 px JPEG. */
+    private fun findPhoto(sinceSec: Long): ByteArray? {
+        val limit = SystemClock.elapsedRealtime() + PHOTO_WAIT_MS
+        var lastSeen = ""
+        while (!stopped && SystemClock.elapsedRealtime() < limit) {
+            val line = Root.exec("f=\$(ls -t $DCIM/*.jpg $DCIM/*.heic $DCIM/.pending-* 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%Y %s %n' \"\$f\"").trim()
+            val p = line.split(' ', limit = 3)
+            val mtime = p.getOrNull(0)?.toLongOrNull()
+            if (mtime != null && mtime >= sinceSec && p.size == 3) {
+                // Same name and size twice in a row = fully written.
+                if (line == lastSeen) {
+                    val bytes = Root.cat(p[2])
+                    val small = bytes?.let { shrink(it) }
+                    if (small != null) { Log.i(TAG, "review photo ${p[2]} ${bytes.size}B -> ${small.size}B"); return small }
+                }
+                lastSeen = line
+            }
+            Thread.sleep(500)
+        }
+        Log.w(TAG, "no new photo found")
+        return null
+    }
+
+    private fun shrink(jpeg: ByteArray): ByteArray? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
+        if (o.outWidth <= 0) return null
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= REVIEW_PX) sample *= 2
+        var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val rot = when (ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        val scale = REVIEW_PX.toFloat() / maxOf(bmp.width, bmp.height)
+        val m = Matrix().apply { postRotate(rot); if (scale < 1f) postScale(scale, scale) }
+        bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        return ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+    }
+
+    companion object {
+        private const val TAG = "WS.Preview"
+        private const val DCIM = "/sdcard/DCIM/Camera"
+        const val HARD_LIMIT_MS = 30_000L
+        private const val LIVE_LIMIT_MS = 120_000L
+        private const val CAMERA_CHECK_MS = 1_000L
+        private const val SHUTTER_MARGIN_MS = 1_200L
+        private const val PHOTO_WAIT_MS = 35_000L   // HDR processing can keep the file in .pending for ~20 s
+        private const val FRAME_INTERVAL_MS = 220L   // ~4.5 fps ceiling; screencap itself needs ~200 ms
+        private const val REVIEW_PX = 450
+        // (width px, JPEG quality), best first.
+        private val LEVELS = listOf(320 to 60, 256 to 55, 192 to 50, 128 to 45)
+
+        @Volatile private var current: PreviewSession? = null
+        private lateinit var appCtx: Context
+
+        /** Streams to the watch node [nodeId] over a ChannelClient channel. */
+        fun startForWatch(ctx: Context, nodeId: String, req: ShutterRequest?) = begin(ctx, req) {
+            val app = ctx.applicationContext
+            val client = Wearable.getChannelClient(app)
+            val ch = Tasks.await(client.openChannel(nodeId, PreviewProtocol.CHANNEL_PATH), 6, TimeUnit.SECONDS)
+            val os = Tasks.await(client.getOutputStream(ch), 6, TimeUnit.SECONDS)
+            object : Sink {
+                override val out = DataOutputStream(os.buffered(1 shl 14))
+                override fun close() { runCatching { out.flush() }; runCatching { os.close() }; client.close(ch) }
+            }
+        }
+
+        /** Same stream, written to [dir] (frame_N.jpg, photo.jpg) so it can be tested without a watch. */
+        fun startToDir(ctx: Context, dir: File, req: ShutterRequest?) = begin(ctx, req) {
+            dir.mkdirs()
+            val pipe = java.io.PipedOutputStream()
+            val inp = java.io.PipedInputStream(pipe, 1 shl 20)
+            val reader = Thread {
+                runCatching {
+                    val d = java.io.DataInputStream(inp)
+                    var n = 0
+                    while (true) {
+                        val (t, b) = PreviewProtocol.read(d) ?: break
+                        when (t) {
+                            PreviewProtocol.FRAME -> File(dir, "frame_${n++}.jpg").writeBytes(b)
+                            PreviewProtocol.PHOTO -> File(dir, "photo.jpg").writeBytes(b)
+                            else -> Log.i(TAG, "test sink: ${t.toChar()} ${String(b).take(20)}")
+                        }
+                    }
+                }
+            }.apply { start() }
+            object : Sink {
+                override val out = DataOutputStream(pipe)
+                override fun close() { runCatching { pipe.close() }; reader.join(2000) }
+            }
+        }
+
+        private fun begin(ctx: Context, req: ShutterRequest?, open: () -> Sink): PreviewSession {
+            appCtx = ctx.applicationContext
+            current?.stop()
+            PreviewService.start(appCtx)
+            return PreviewSession(req, open).also { current = it; it.thread.start() }
+        }
+
+        /** Fires the timed shot into the running live session; false when there is none. */
+        fun fire(req: ShutterRequest): Boolean {
+            val s = current ?: return false
+            if (s.req != null || s.stopped) return false
+            s.pendingFire = req
+            return true
+        }
+
+        /** Stop streaming (watch screen closed); the shot itself is left alone. */
+        fun stop() { current?.stop() }
+
+        /** Stop streaming and press Back on the camera, which aborts the countdown. */
+        fun cancel() {
+            val s = current
+            s?.cancelled = true
+            s?.stop()
+            Thread { Root.exec("input keyevent KEYCODE_BACK") }.start()
+        }
+    }
+
+    private fun stop() { stopped = true }
+}
