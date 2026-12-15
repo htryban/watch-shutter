@@ -19,6 +19,12 @@ object PreviewProtocol {
     /** Fire the timed capture into the running live session (payload: an encoded ShutterRequest). */
     const val PATH_FIRE = "/shutter/fire"
 
+    /** Watch -> phone: "front" | "back", switches the running camera's lens. */
+    const val PATH_FACING = "/shutter/facing"
+    /** Watch -> phone: payload "get" or 0..3 (off, on, auto, torch). Phone answers on PATH_FLASH_RESULT with the current value or "na". */
+    const val PATH_FLASH = "/shutter/flash"
+    const val PATH_FLASH_RESULT = "/shutter/flash/result"
+
     const val START = 'S'.code
     const val FRAME = 'F'.code
     const val PHOTO = 'P'.code

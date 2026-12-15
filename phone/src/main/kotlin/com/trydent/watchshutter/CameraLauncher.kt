@@ -44,10 +44,27 @@ object CameraLauncher {
         return startAsRoot(intent)
     }
 
-    /** Opens the camera normally (no timer), for framing before the shot. */
-    fun openForFraming(): Result {
-        val out = Root.exec("monkey -p $CAMERA_PKG -c android.intent.category.LAUNCHER 1")
-        return if (out.contains("Events injected: 1")) Result.Started else Result.Failed(out.lineSequence().lastOrNull { it.isNotBlank() } ?: "camera did not open")
+    /** Opens (or switches) the camera on the given lens with no timer, for framing before the shot. */
+    fun openForFraming(front: Boolean = false): Result = setFacing(front)
+
+    /** Verified: this switches the running Moto camera between lenses without capturing anything. */
+    fun setFacing(front: Boolean): Result {
+        val f = if (front) "true" else "false"
+        val out = Root.exec("am start --user 0 -n $CAMERA_PKG/com.motorola.camera.LaunchAction -a motorola.camera.intent.action.STILL_IMAGE_PREVIEW " +
+            "--ez android.intent.extra.USE_FRONT_CAMERA $f --ez com.google.assistant.extra.USE_FRONT_CAMERA $f")
+        return if (out.contains("Error") || out.contains("Exception") || out.contains("denied", true))
+            Result.Failed(out.lineSequence().lastOrNull { it.isNotBlank() } ?: "camera did not open")
+        else Result.Started
+    }
+
+    /**
+     * Flash through the Moto Camera Tweaks module's broadcast. [value] null = just read. Returns the camera's current
+     * value (0 off, 1 on, 2 auto, 3 torch) or null when the module/camera didn't answer.
+     */
+    fun flash(value: Int?): Int? {
+        val out = Root.exec("am broadcast --user 0 -a com.trydent.cameratweaks.FLASH -p $CAMERA_PKG" + (value?.let { " --ei value $it" } ?: ""))
+        val m = Regex("result=(\\d+)(?:, data=\"([^\"]*)\")?").find(out) ?: return null
+        return if (m.groupValues[1] == "1") m.groupValues[2].toIntOrNull() else null
     }
 
     private fun startAsRoot(intent: Intent): Result {

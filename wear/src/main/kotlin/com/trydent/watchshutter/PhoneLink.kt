@@ -56,4 +56,23 @@ object PhoneLink {
             client.removeListener(listener)
         }
     }
+
+    /** Flash: [payload] "get" or "0".."3". Returns what the camera reports (0 off, 1 on, 2 auto, 3 torch), or null when unavailable. */
+    suspend fun flash(ctx: Context, payload: String): Int? {
+        val app = ctx.applicationContext
+        return try {
+            val info = Wearable.getCapabilityClient(app).getCapability(ShutterRequest.CAPABILITY, CapabilityClient.FILTER_REACHABLE).await()
+            val node = info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull() ?: return null
+            val client = Wearable.getMessageClient(app)
+            val reply = CompletableDeferred<String>()
+            val l = MessageClient.OnMessageReceivedListener { e: MessageEvent ->
+                if (e.path == PreviewProtocol.PATH_FLASH_RESULT && e.sourceNodeId == node.id) reply.complete(String(e.data))
+            }
+            client.addListener(l)
+            try {
+                client.sendMessage(node.id, PreviewProtocol.PATH_FLASH, payload.toByteArray()).await()
+                withTimeoutOrNull(8000) { reply.await() }?.toIntOrNull()
+            } finally { client.removeListener(l) }
+        } catch (e: Exception) { null }
+    }
 }

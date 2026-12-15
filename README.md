@@ -25,9 +25,19 @@ Data Layer requires.
 With "Preview: on" (the default, in the watch app) the watch shows what the phone camera sees:
 
 - Tapping 3 s / 10 s on the tile opens a full-screen viewfinder with the countdown over it and a Cancel button
-  (Cancel presses Back on the phone's camera, which aborts the countdown and leaves the camera open).
+  (Cancel presses Back on the phone's camera, only while it is counting down, which aborts the countdown. The
+  session then carries on as live framing, so the watch returns to the viewfinder with the 3 s / 10 s buttons
+  instead of closing).
 - "Preview" on the tile, or "Frame the shot" in the app, opens the Moto camera without a timer and streams it, so you
   can frame yourself first; then press 3 s or 10 s on the watch to start the countdown.
+- Scroll down from the viewfinder (swipe or rotate the crown) for the controls page: flash (Off / Auto / On /
+  Torch), front/back camera, photo/video, a custom delay with presets and a Start button, and "Preview: on/off".
+  Camera swaps apply to the running camera at once (`am start ... STILL_IMAGE_PREVIEW --ez
+  android.intent.extra.USE_FRONT_CAMERA`, which switches lenses without taking a picture); the same action opens the
+  camera for framing on the chosen lens.
+- Flash needs the Moto Camera Tweaks LSPosed module: the phone sends the broadcast
+  `com.trydent.cameratweaks.FLASH` (`--ei value 0..3`, or none to read) to `com.motorola.camera5` and the watch
+  shows the value the camera reports back; without the module or with the camera closed it shows "needs Camera Tweaks".
 - A few seconds after the shot the watch shows the new photo (about 450 px) with Done and Again. Video shots skip
   the review. With "Preview: off" the old send-and-close path is used.
 

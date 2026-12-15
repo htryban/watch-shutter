@@ -6,6 +6,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
+import androidx.wear.compose.foundation.rotary.rotaryScrollable
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.Button
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -35,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 
 /** What the preview screen was opened for: a timed shot right away, or live framing first (then a shutter button). */
@@ -62,6 +73,14 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     var endAt by remember { mutableLongStateOf(0L) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var channel by remember { mutableStateOf<ChannelClient.Channel?>(null) }
+    var front by remember { mutableStateOf(when (start) { is PreviewStart.Live -> start.front; is PreviewStart.Timed -> start.req.front }) }
+    var video by remember { mutableStateOf(when (start) { is PreviewStart.Live -> start.video; is PreviewStart.Timed -> start.req.video }) }
+    var seconds by remember { mutableIntStateOf(Prefs.delay(ctx)) }
+    var previewOn by remember { mutableStateOf(Prefs.preview(ctx)) }
+    // Flash as the camera reports it: 0 off, 1 on, 2 auto, 3 torch; -2 not asked yet, -1 unavailable.
+    var flash by remember { mutableIntStateOf(-2) }
+    val scroll = rememberScrollState()
+    val focus = remember { FocusRequester() }
 
     DisposableEffect(Unit) {
         val client = Wearable.getChannelClient(ctx)
@@ -84,7 +103,7 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
                                 PreviewProtocol.PHOTO -> { photo = BitmapFactory.decodeByteArray(b, 0, b.size); phase = Phase.Review; buzz(ctx, true) }
                                 PreviewProtocol.END -> {
                                     val why = String(b)
-                                    if (why == "cancelled") withContext(Dispatchers.Main) { onDone() }
+                                    if (why == "cancelled") { photo = null; phase = Phase.Framing }
                                     else if (phase != Phase.Review) {
                                         message = when {
                                             why == "photo" -> "Photo taken"
@@ -131,6 +150,17 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     LaunchedEffect(phase) {
         while (phase == Phase.Counting) { now = System.currentTimeMillis(); delay(100) }
     }
+    fun fire(s: Int) {
+        scope.launch { PhoneLink.post(ctx, PreviewProtocol.PATH_FIRE, ShutterRequest(s, front, video, preview = true).encode()) }
+    }
+
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // The controls page only exists while framing; make sure we are back on the viewfinder otherwise.
+    LaunchedEffect(phase) { if (phase != Phase.Framing) scroll.scrollTo(0) }
+    // Ask the camera for its flash mode whenever we are (back) in framing.
+    LaunchedEffect(phase == Phase.Framing) {
+        if (phase == Phase.Framing) flash = PhoneLink.flash(ctx, "get") ?: -1
+    }
     // After the countdown, wait for the photo ("Saving"). The phone stops sending frames about then.
     LaunchedEffect(phase, endAt) {
         if (phase == Phase.Counting) {
@@ -139,7 +169,10 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+      val pageHeight = maxHeight
+      Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = phase == Phase.Framing).rotaryScrollable(RotaryScrollableDefaults.behavior(scroll), focus)) {
+    Box(Modifier.fillMaxWidth().height(pageHeight)) {
         val shown = if (phase == Phase.Review) photo else frame
         if (shown != null && !(noCamera && phase != Phase.Review)) {
             Image(
@@ -163,16 +196,12 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
                 style = MaterialTheme.typography.displayMedium,
             )
         }
-        if (phase == Phase.Saving) Text("Saving...", Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp))
+        if (phase == Phase.Saving) Text("Saving...", Modifier.align(Alignment.BottomCenter).padding(bottom = 52.dp))
 
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 38.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             when (phase) {
                 Phase.Framing -> {
-                    for (s in listOf(3, 10)) CompactButton({
-                        phase = Phase.Firing
-                        val live = start as? PreviewStart.Live
-                        scope.launch { PhoneLink.post(ctx, PreviewProtocol.PATH_FIRE, ShutterRequest(s, live?.front ?: false, live?.video ?: false, preview = true).encode()) }
-                    }) { Text("$s s") }
+                    for (s in listOf(3, 10)) CompactButton({ phase = Phase.Firing; fire(s) }) { Text("$s s") }
                 }
                 Phase.Counting -> CompactButton({ scope.launch { PhoneLink.post(ctx, PreviewProtocol.PATH_CANCEL) } }) { Text("Cancel") }
                 Phase.Review -> { CompactButton(onDone) { Text("Done") }; CompactButton(onAgain) { Text("Again") } }
@@ -180,5 +209,38 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
                 else -> {}
             }
         }
+    }
+    if (phase == Phase.Framing) Column(
+        Modifier.fillMaxWidth().padding(start = 26.dp, end = 26.dp, top = 30.dp, bottom = 44.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val rowMod = Modifier.fillMaxWidth().height(42.dp)
+        FilledTonalButton({
+            scope.launch {
+                if (flash < 0) { flash = PhoneLink.flash(ctx, "get") ?: -1; return@launch }
+                val next = when (flash) { 0 -> 2; 2 -> 1; 1 -> 3; else -> 0 }
+                flash = PhoneLink.flash(ctx, next.toString()) ?: -1
+            }
+        }, rowMod) { Text(when (flash) { 0 -> "Flash: off"; 1 -> "Flash: on"; 2 -> "Flash: auto"; 3 -> "Flash: torch"; -2 -> "Flash..."; else -> "Flash: needs Camera Tweaks" }, maxLines = 1) }
+        FilledTonalButton({
+            front = !front; Prefs.setFront(ctx, front)
+            scope.launch {
+                PhoneLink.post(ctx, PreviewProtocol.PATH_FACING, (if (front) "front" else "back").toByteArray())
+                delay(2500); flash = PhoneLink.flash(ctx, "get") ?: -1
+            }
+        }, rowMod) { Text(if (front) "Front camera" else "Back camera", maxLines = 1) }
+        FilledTonalButton({ video = !video; Prefs.setVideo(ctx, video) }, rowMod) { Text(if (video) "Video" else "Photo", maxLines = 1) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompactButton({ seconds = (seconds - 1).coerceAtLeast(1) }) { Text("-") }
+            Text("$seconds s", style = MaterialTheme.typography.titleMedium)
+            CompactButton({ seconds = (seconds + 1).coerceAtMost(30) }) { Text("+") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (p in listOf(3, 10, 20)) CompactButton({ seconds = p }) { Text("$p") }
+        }
+        Button({ Prefs.setDelay(ctx, seconds); phase = Phase.Firing; fire(seconds) }, rowMod) { Text("Start") }
+        FilledTonalButton({ previewOn = !previewOn; Prefs.setPreview(ctx, previewOn) }, rowMod) { Text(if (previewOn) "Preview: on" else "Preview: off", maxLines = 1) }
+    }
+      }
     }
 }

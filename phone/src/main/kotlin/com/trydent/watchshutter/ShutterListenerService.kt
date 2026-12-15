@@ -10,8 +10,15 @@ class ShutterListenerService : WearableListenerService() {
         when (event.path) {
             PreviewProtocol.PATH_STOP -> return PreviewSession.stop()
             PreviewProtocol.PATH_CANCEL -> return PreviewSession.cancel()
+            PreviewProtocol.PATH_FACING -> { CameraLauncher.setFacing(String(event.data) == "front"); return }
+            PreviewProtocol.PATH_FLASH -> {
+                val arg = String(event.data).toIntOrNull()
+                val v = CameraLauncher.flash(arg?.coerceIn(0, 3))
+                Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, PreviewProtocol.PATH_FLASH_RESULT, (v?.toString() ?: "na").toByteArray())
+                return
+            }
             PreviewProtocol.PATH_LIVE -> {
-                val r = CameraLauncher.openForFraming()
+                val r = CameraLauncher.openForFraming(ShutterRequest.decode(event.data)?.front ?: false)
                 val reply = if (r is CameraLauncher.Result.Failed) "error:${r.why}" else "ok"
                 Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, ShutterRequest.PATH_RESULT, reply.toByteArray())
                 if (reply == "ok") PreviewSession.startForWatch(this, event.sourceNodeId, null)

@@ -31,15 +31,17 @@ class PreviewSession private constructor(
     }
 
     @Volatile private var stopped = false
-    @Volatile private var cancelled = false
+    @Volatile private var cancelRequested = false
+    @Volatile private var liveT0 = 0L
     /** The shot being counted down; null while only framing (live mode). */
-    private var req: ShutterRequest? = initial
+    @Volatile private var req: ShutterRequest? = initial
     @Volatile private var pendingFire: ShutterRequest? = null
     private val thread = Thread(::run, "ws-preview")
 
     private fun run() {
         val t0 = SystemClock.elapsedRealtime()
         var shotT0 = t0
+        liveT0 = t0
         var sinceSec = System.currentTimeMillis() / 1000 - 2
         var sink: Sink? = null
         var grab: ScreenGrabber? = null
@@ -66,8 +68,20 @@ class PreviewSession private constructor(
                     req = f; shotT0 = SystemClock.elapsedRealtime(); sinceSec = System.currentTimeMillis() / 1000 - 2
                     PreviewProtocol.write(out, PreviewProtocol.START, (f.delaySeconds * 1000).toString().toByteArray())
                 }
+                if (cancelRequested) {
+                    cancelRequested = false
+                    val c = req
+                    // Back only while the camera is counting down: afterwards it would close the camera (or the shot is gone).
+                    if (c != null && t - shotT0 < c.delaySeconds * 1000L) {
+                        Root.exec("input keyevent KEYCODE_BACK")
+                        req = null; liveT0 = SystemClock.elapsedRealtime()
+                        PreviewProtocol.write(out, PreviewProtocol.END, "cancelled".toByteArray())
+                        Log.i(TAG, "countdown cancelled, back to framing")
+                        continue
+                    }
+                }
                 val r = req
-                val limit = if (r == null) LIVE_LIMIT_MS - (t - t0) else minOf(r.delaySeconds * 1000L + SHUTTER_MARGIN_MS, HARD_LIMIT_MS) - (t - shotT0)
+                val limit = if (r == null) LIVE_LIMIT_MS - (t - liveT0) else minOf(r.delaySeconds * 1000L + SHUTTER_MARGIN_MS, HARD_LIMIT_MS) - (t - shotT0)
                 if (limit <= 0) break
                 // Only the Moto camera in front is worth streaming; checked about once a second.
                 if (t - lastCheck > CAMERA_CHECK_MS) {
@@ -99,7 +113,6 @@ class PreviewSession private constructor(
             grab.close(); grab = null
             val r = req
             if (!end.startsWith("error")) end = when {
-                cancelled -> "cancelled"
                 stopped -> "stopped"
                 r == null -> "timeout"
                 r.video -> "video"
@@ -233,13 +246,8 @@ class PreviewSession private constructor(
         /** Stop streaming (watch screen closed); the shot itself is left alone. */
         fun stop() { current?.stop() }
 
-        /** Stop streaming and press Back on the camera, which aborts the countdown. */
-        fun cancel() {
-            val s = current
-            s?.cancelled = true
-            s?.stop()
-            Thread { Root.exec("input keyevent KEYCODE_BACK") }.start()
-        }
+        /** Abort the running countdown (Back on the camera) and keep streaming as live framing. */
+        fun cancel() { current?.cancelRequested = true }
     }
 
     private fun stop() { stopped = true }
