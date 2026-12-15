@@ -25,6 +25,7 @@ object PreviewProtocol {
     const val PATH_FIRE = "/shutter/fire"
 
     /** Watch -> phone: "front" | "back", switches the running camera's lens. */
+    /** Watch -> phone: "front" or "back", plus ",video" for video mode; switches the open camera. */
     const val PATH_FACING = "/shutter/facing"
     /** Watch -> phone: payload "get" or 0..3 (off, on, auto, torch). Phone answers on PATH_FLASH_RESULT with the current value or "na". */
     const val PATH_FLASH = "/shutter/flash"

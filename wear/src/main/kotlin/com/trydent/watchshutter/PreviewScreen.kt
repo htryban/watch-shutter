@@ -302,11 +302,18 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
         FilledTonalButton({
             front = !front; Prefs.setFront(ctx, front)
             scope.launch {
-                PhoneLink.post(ctx, PreviewProtocol.PATH_FACING, (if (front) "front" else "back").toByteArray())
+                PhoneLink.post(ctx, PreviewProtocol.PATH_FACING, ((if (front) "front" else "back") + if (video) ",video" else "").toByteArray())
                 delay(2500); flash = PhoneLink.flash(ctx, "get") ?: -1; camZoom = PhoneLink.zoom(ctx, "get")
             }
         }, rowMod) { Text(if (front) "Front camera" else "Back camera", maxLines = 1) }
-        FilledTonalButton({ video = !video; Prefs.setVideo(ctx, video) }, rowMod) { Text(if (video) "Video" else "Photo", maxLines = 1) }
+        FilledTonalButton({
+            video = !video; Prefs.setVideo(ctx, video)
+            // Switch the camera's mode now, so the preview shows what will be captured.
+            scope.launch {
+                PhoneLink.post(ctx, PreviewProtocol.PATH_FACING, ((if (front) "front" else "back") + if (video) ",video" else "").toByteArray())
+                delay(2500); camZoom = PhoneLink.zoom(ctx, "get")
+            }
+        }, rowMod) { Text(if (video) "Video" else "Photo", maxLines = 1) }
         // Camera zoom: steps through the zoom pill's presets (the phone presses the pill's own button); the label is what the camera reports.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val z = camZoom

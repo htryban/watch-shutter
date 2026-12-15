@@ -45,12 +45,16 @@ object CameraLauncher {
     }
 
     /** Opens (or switches) the camera on the given lens with no timer, for framing before the shot. */
-    fun openForFraming(front: Boolean = false): Result = setFacing(front)
+    fun openForFraming(front: Boolean = false, video: Boolean = false): Result = setFacing(front, video)
 
-    /** Verified: this switches the running Moto camera between lenses without capturing anything. */
-    fun setFacing(front: Boolean): Result {
+    /**
+     * Verified: switches the running Moto camera between lenses, and between photo and video mode
+     * (android.media.action.VIDEO_CAMERA opens video mode without recording), without capturing anything.
+     */
+    fun setFacing(front: Boolean, video: Boolean = false): Result {
         val f = if (front) "true" else "false"
-        val out = Root.exec("am start --user 0 -n $CAMERA_PKG/com.motorola.camera.LaunchAction -a motorola.camera.intent.action.STILL_IMAGE_PREVIEW " +
+        val action = if (video) "android.media.action.VIDEO_CAMERA" else "motorola.camera.intent.action.STILL_IMAGE_PREVIEW"
+        val out = Root.exec("am start --user 0 -n $CAMERA_PKG/com.motorola.camera.LaunchAction -a $action " +
             "--ez android.intent.extra.USE_FRONT_CAMERA $f --ez com.google.assistant.extra.USE_FRONT_CAMERA $f")
         return if (out.contains("Error") || out.contains("Exception") || out.contains("denied", true))
             Result.Failed(out.lineSequence().lastOrNull { it.isNotBlank() } ?: "camera did not open")
