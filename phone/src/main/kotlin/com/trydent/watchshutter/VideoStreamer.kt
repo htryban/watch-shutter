@@ -74,7 +74,6 @@ class VideoStreamer private constructor(private val proc: Process, private val p
     companion object {
         private const val TAG = "WS.Video"
         private const val MAX_BACKLOG = 100_000
-        const val BIT_RATE = 400_000
         private const val FIRST_BYTES_MS = 3000L
 
         /** Size for [w]x[h] with the short side about [short] px, both dimensions multiples of 8. */
@@ -84,19 +83,20 @@ class VideoStreamer private constructor(private val proc: Process, private val p
             return if (w <= h) short.let { (it / 8 * 8) } to r(h) else r(w) to (short / 8 * 8)
         }
 
-        /** Starts a recorder for the panel, trying smaller sizes if the encoder refuses; null if none works. */
-        fun start(displayId: String, panelW: Int, panelH: Int): VideoStreamer? {
-            for (short in intArrayOf(360, 272, 192)) {
-                val (w, h) = sizeFor(panelW, panelH, short)
-                val v = tryStart(displayId, w, h)
+        /** Starts a recorder of about [w]x[h] (a size from [Viewfinder.recordSize]), trying smaller sizes if the encoder refuses; null if none works. */
+        fun start(displayId: String, w: Int, h: Int): VideoStreamer? {
+            for (f in floatArrayOf(1f, 0.75f, 0.53f)) {
+                val ww = (((w * f) / 8f).toInt() * 8).coerceAtLeast(16)
+                val hh = (((h * f) / 8f).toInt() * 8).coerceAtLeast(16)
+                val v = tryStart(displayId, ww, hh)
                 if (v != null) return v
-                Log.w(TAG, "screenrecord ${w}x$h failed, trying smaller")
+                Log.w(TAG, "screenrecord ${ww}x$hh failed, trying smaller")
             }
             return null
         }
 
         private fun tryStart(displayId: String, w: Int, h: Int): VideoStreamer? {
-            val cmd = "echo \$\$; exec screenrecord --display-id $displayId --size ${w}x$h --bit-rate $BIT_RATE " +
+            val cmd = "echo \$\$; exec screenrecord --display-id $displayId --size ${w}x$h --bit-rate ${Viewfinder.bitrate(w, h)} " +
                 "--time-limit 180 --output-format=h264 - 2>/dev/null"
             val p = try { ProcessBuilder("su", "-c", cmd).redirectErrorStream(false).start() } catch (e: Exception) { return null }
             val inp = p.inputStream

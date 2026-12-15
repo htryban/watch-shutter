@@ -38,13 +38,25 @@ With "Preview: on" (the default, in the watch app) the watch shows what the phon
 - Flash needs the Moto Camera Tweaks LSPosed module: the phone sends the broadcast
   `com.trydent.cameratweaks.FLASH` (`--ei value 0..3`, or none to read) to `com.motorola.camera5` and the watch
   shows the value the camera reports back; without the module or with the camera closed it shows "needs Camera Tweaks".
+- The controls page also has a zoom stepper (- / "Zoom 2x" / +) that steps through the zoom pill's presets (.5, 1x, 2, 3, 6 on
+  the razr fold). The phone sends `com.trydent.cameratweaks.ZOOM` (`--ef value N`, or none to read) through root and the watch
+  shows the zoom the camera reports back (about 0.7 s later); this also needs Moto Camera Tweaks ("Zoom: ?" without it).
 - A few seconds after the shot the watch shows the new photo (about 450 px) with Done and Again. Video shots skip
   the review. With "Preview: off" the old send-and-close path is used.
 
 How it works: the viewfinder is a hardware H.264 stream. The phone runs `screenrecord --display-id <id> --size WxH
 --bit-rate 400000 --output-format=h264 -` as root (Annex-B on stdout, no mp4) and forwards the bytes as 'V' messages on a
-Wear `ChannelClient` stream. The size keeps the panel's aspect ratio with the short side 360 px and both sides multiples
-of 8 (360x840 on the outer panel, 360x400 on the inner one); if the encoder refuses it, 272 and then 192 px are tried.
+Wear `ChannelClient` stream. Cropping to the viewfinder: the phone asks Moto Camera Tweaks where the camera draws its viewfinder (`VIEWFINDER`
+broadcast when the stream starts, then pushed `VIEWFINDER_CHANGED` broadcasts when it moves: tenting/"Quick review", folding,
+rotation, photo/video aspect). screenrecord cannot crop, so the recorder is sized so the viewfinder comes out about 380 px on
+its short side (never upscaled, long side at most 1280, both sides multiples of 8): e.g. the Quick review right half on the
+inner panel (viewfinder 1116x1489 of 2232x2484) records 760x848. The bit rate grows with the frame size, 400 kbit/s at ~360x800
+up to 520 kbit/s (about 65 KB/s). The rectangle goes to the watch as a 'C' message (l,t,r,b as 0..1 of the frame) after
+every 'M'; the watch cuts that part out and the four zoom levels apply to it, not to the whole screen. A moved rectangle
+only sends a new 'C'; the recorder restarts (RESET + new 'M') only when the viewfinder drifts below 300 or above 520 px
+and a better size exists (at most every 1.5 s). The JPEG fallback crops on the phone and sends 'C' 0,0,1,1. Without the
+module (or if it doesn't answer) the whole panel is streamed as before: short side 360 px (360x840 outer, 360x400 inner);
+if the encoder refuses a size, 75 % and then 53 % of it are tried.
 The watch parses the NAL units and feeds them to a `MediaCodec` ("video/avc", low-latency flag) that renders to a
 `TextureView`, scaled to one of three zoom levels (fill the round screen, medium, the whole phone screen, or the whole phone screen inside the circle; tap the preview to switch, remembered); output buffers are rendered immediately, ignoring timestamps.
 Measured on the watch: 20-40+ decoded fps (screenrecord only emits frames when the picture changes), about 10-20 ms

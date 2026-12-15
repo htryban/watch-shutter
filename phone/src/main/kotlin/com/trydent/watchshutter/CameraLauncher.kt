@@ -67,6 +67,23 @@ object CameraLauncher {
         return if (m.groupValues[1] == "1") m.groupValues[2].toIntOrNull() else null
     }
 
+    /** Where the camera draws its viewfinder (Camera Tweaks' VIEWFINDER broadcast), or null when it doesn't answer. */
+    fun viewfinder(): Viewfinder? {
+        val out = Root.exec("am broadcast --user 0 -a com.trydent.cameratweaks.VIEWFINDER -p $CAMERA_PKG")
+        val m = Regex("result=(\\d+)(?:, data=\"([^\"]*)\")?").find(out) ?: return null
+        return if (m.groupValues[1] == "1") Viewfinder.parse(m.groupValues[2]) else null
+    }
+
+    /**
+     * Zoom through Camera Tweaks' ZOOM broadcast, which presses the zoom pill's own preset. [value] null = just read.
+     * Returns "current;min;max;preset,preset,..." (e.g. "2.00;0.50;6.00;0.50,1.00,2.00,3.00,6.00") or null.
+     */
+    fun zoom(value: Float?): String? {
+        val out = Root.exec("am broadcast --user 0 -a com.trydent.cameratweaks.ZOOM -p $CAMERA_PKG" + (value?.let { " --ef value $it" } ?: ""))
+        val m = Regex("result=(\\d+)(?:, data=\"([^\"]*)\")?").find(out) ?: return null
+        return if (m.groupValues[1] == "1") m.groupValues[2] else null
+    }
+
     private fun startAsRoot(intent: Intent): Result {
         val cmd = buildString {
             append("am start --user 0 -n ").append(intent.component!!.flattenToShortString())

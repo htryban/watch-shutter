@@ -22,7 +22,7 @@ class PreviewService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val f = IntentFilter().apply { addAction(CameraStateReceiver.ACTION_PAUSED); addAction(CameraStateReceiver.ACTION_RESUMED) }
+        val f = IntentFilter().apply { addAction(CameraStateReceiver.ACTION_PAUSED); addAction(CameraStateReceiver.ACTION_RESUMED); addAction(CameraStateReceiver.ACTION_VIEWFINDER_CHANGED) }
         registerReceiver(cameraState, f, Context.RECEIVER_EXPORTED)
     }
 

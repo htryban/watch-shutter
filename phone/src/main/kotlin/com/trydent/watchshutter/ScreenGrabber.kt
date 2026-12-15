@@ -40,8 +40,11 @@ class ScreenGrabber : Closeable {
         return on.firstOrNull() ?: Panel(OUTER, 1080, 2520)
     }
 
-    /** One frame, scaled to [width] px wide, JPEG quality [quality]. [cropRatio] caps height/width (centre crop). */
-    fun grab(width: Int, quality: Int, cropRatio: Float = 4f / 3f): ByteArray? {
+    /**
+     * One frame, scaled to [width] px wide, JPEG quality [quality]. [crop] (l,t,r,b as fractions of the screen, the
+     * camera viewfinder) is cut out first; [cropRatio] then caps height/width (centre crop).
+     */
+    fun grab(width: Int, quality: Int, crop: FloatArray? = null, cropRatio: Float = 4f / 3f): ByteArray? {
         cmd.write("screencap -d $displayId\n".toByteArray()); cmd.flush()
         val h = ByteArray(16)
         inp.readFully(h)
@@ -55,12 +58,18 @@ class ScreenGrabber : Closeable {
         if (bmp == null || bmp.width != w || bmp.height != hh) { bmp?.recycle(); bmp = Bitmap.createBitmap(w, hh, Bitmap.Config.ARGB_8888); src = bmp }
         bmp.copyPixelsFromBuffer(ByteBuffer.wrap(raw))
 
-        val cropH = minOf(hh, (w * cropRatio).toInt())
-        val crop = Rect(0, (hh - cropH) / 2, w, (hh - cropH) / 2 + cropH)
-        val outW = minOf(width, w)
-        val outH = (outW.toLong() * cropH / w).toInt().coerceAtLeast(1)
+        val area = if (crop != null) Rect(
+            (crop[0] * w).toInt().coerceIn(0, w - 1), (crop[1] * hh).toInt().coerceIn(0, hh - 1),
+            (crop[2] * w).toInt().coerceIn(1, w), (crop[3] * hh).toInt().coerceIn(1, hh),
+        ).takeIf { it.width() >= 16 && it.height() >= 16 } else null
+        val a = area ?: Rect(0, 0, w, hh)
+        val cropH = minOf(a.height(), (a.width() * cropRatio).toInt())
+        val top = a.top + (a.height() - cropH) / 2
+        val src = Rect(a.left, top, a.right, top + cropH)
+        val outW = minOf(width, a.width())
+        val outH = (outW.toLong() * cropH / a.width()).toInt().coerceAtLeast(1)
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(bmp, crop, Rect(0, 0, outW, outH), paint)
+        Canvas(out).drawBitmap(bmp, src, Rect(0, 0, outW, outH), paint)
         val jpg = ByteArrayOutputStream(outW * outH / 8)
         out.compress(Bitmap.CompressFormat.JPEG, quality, jpg)
         out.recycle()

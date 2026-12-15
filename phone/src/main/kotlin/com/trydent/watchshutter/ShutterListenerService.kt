@@ -18,6 +18,12 @@ class ShutterListenerService : WearableListenerService() {
                 Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, PreviewProtocol.PATH_FLASH_RESULT, (v?.toString() ?: "na").toByteArray())
                 return
             }
+            PreviewProtocol.PATH_ZOOM -> {
+                val arg = String(event.data).toFloatOrNull()
+                val v = CameraLauncher.zoom(arg)
+                Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, PreviewProtocol.PATH_ZOOM_RESULT, (v ?: "na").toByteArray())
+                return
+            }
             PreviewProtocol.PATH_LIVE -> {
                 val r = CameraLauncher.openForFraming(ShutterRequest.decode(event.data)?.front ?: false)
                 val reply = if (r is CameraLauncher.Result.Failed) "error:${r.why}" else "ok"

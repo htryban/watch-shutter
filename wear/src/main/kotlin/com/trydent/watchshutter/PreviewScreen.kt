@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
@@ -89,6 +91,11 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     // H.264 mode: the phone announced a video size ('M'); null while it sends JPEG frames.
     var videoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var zoom by remember { mutableIntStateOf(Prefs.zoom(ctx)) }
+    // The viewfinder inside the video frame (l, t, r, b as 0..1); the whole frame until the phone says otherwise.
+    var crop by remember { mutableStateOf(floatArrayOf(0f, 0f, 1f, 1f)) }
+    // Camera zoom as it reports it; null = not known / camera module not answering.
+    var camZoom by remember { mutableStateOf<PhoneLink.Zoom?>(null) }
+    var zoomBusy by remember { mutableStateOf(false) }
     val decoder = remember {
         VideoDecoder(
             onFrame = { noCamera = false; if (phase == Phase.Connecting) phase = Phase.Framing },
@@ -120,6 +127,7 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
                                     val w = p[0].toInt(); val h = p[1].toInt()
                                     decoder.configure(w, h); videoSize = w to h
                                 }
+                                PreviewProtocol.CROP -> String(b).split(',').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 4 && it[2] > it[0] && it[3] > it[1] }?.let { crop = it.toFloatArray() }
                                 PreviewProtocol.VIDEO -> decoder.feed(b)
                                 PreviewProtocol.RESET -> decoder.reset()
                                 PreviewProtocol.FRAME -> {
@@ -187,7 +195,10 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     LaunchedEffect(phase) { if (phase != Phase.Framing) scroll.scrollTo(0) }
     // Ask the camera for its flash mode whenever we are (back) in framing.
     LaunchedEffect(phase == Phase.Framing) {
-        if (phase == Phase.Framing) flash = PhoneLink.flash(ctx, "get") ?: -1
+        if (phase == Phase.Framing) {
+            flash = PhoneLink.flash(ctx, "get") ?: -1
+            camZoom = PhoneLink.zoom(ctx, "get")
+        }
     }
     // After the countdown, wait for the photo ("Saving"). The phone stops sending frames about then.
     LaunchedEffect(phase, endAt) {
@@ -206,28 +217,37 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
             .clickable(enabled = phase != Phase.Review, indication = null, interactionSource = null) { zoom = (zoom + 1) % 4; Prefs.setZoom(ctx, zoom) }) {
             val density = LocalDensity.current
             val vs = videoSize
-            val (cw, ch) = if (vs == null) 1.dp to 1.dp else {
-                val sc = zoomScale(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), vs.first.toFloat(), vs.second.toFloat(), zoom)
-                with(density) { (vs.first * sc).toDp() to (vs.second * sc).toDp() }
+            val c = crop
+            // The camera viewfinder is the part of the video frame (l,t,r,b) that the zoom levels work on; the rest of the
+            // frame is cut away by the inner box, then the whole frame is shifted so the viewfinder sits in the centre.
+            var cw = 1.dp; var ch = 1.dp; var fw = 1.dp; var fh = 1.dp; var ox = 0; var oy = 0
+            if (vs != null) {
+                val vw = vs.first.toFloat(); val vh = vs.second.toFloat()
+                val rw = (c[2] - c[0]) * vw; val rh = (c[3] - c[1]) * vh
+                val sc = zoomScale(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), rw, rh, zoom)
+                with(density) { cw = (rw * sc).toDp(); ch = (rh * sc).toDp(); fw = (vw * sc).toDp(); fh = (vh * sc).toDp() }
+                ox = ((0.5f - (c[0] + c[2]) / 2f) * vw * sc).toInt(); oy = ((0.5f - (c[1] + c[3]) / 2f) * vh * sc).toInt()
             }
-            AndroidView(
-                factory = { c ->
-                    TextureView(c).apply {
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            private var surface: Surface? = null
-                            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                                surface = Surface(st).also { decoder.setSurface(it) }
+            Box(Modifier.align(Alignment.Center).requiredSize(cw, ch).clipToBounds()) {
+                AndroidView(
+                    factory = { c2 ->
+                        TextureView(c2).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                private var surface: Surface? = null
+                                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                    surface = Surface(st).also { decoder.setSurface(it) }
+                                }
+                                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                    decoder.setSurface(null); surface?.release(); surface = null; return true
+                                }
+                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
                             }
-                            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
-                            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-                                decoder.setSurface(null); surface?.release(); surface = null; return true
-                            }
-                            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
                         }
-                    }
-                },
-                modifier = Modifier.align(Alignment.Center).requiredSize(cw, ch),
-            )
+                    },
+                    modifier = Modifier.align(Alignment.Center).offset { IntOffset(ox, oy) }.requiredSize(fw, fh),
+                )
+            }
         }
         if (phase == Phase.Review || noCamera) Box(Modifier.fillMaxSize().background(Color.Black))
         val shown = if (phase == Phase.Review) photo else frame
@@ -283,10 +303,25 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
             front = !front; Prefs.setFront(ctx, front)
             scope.launch {
                 PhoneLink.post(ctx, PreviewProtocol.PATH_FACING, (if (front) "front" else "back").toByteArray())
-                delay(2500); flash = PhoneLink.flash(ctx, "get") ?: -1
+                delay(2500); flash = PhoneLink.flash(ctx, "get") ?: -1; camZoom = PhoneLink.zoom(ctx, "get")
             }
         }, rowMod) { Text(if (front) "Front camera" else "Back camera", maxLines = 1) }
         FilledTonalButton({ video = !video; Prefs.setVideo(ctx, video) }, rowMod) { Text(if (video) "Video" else "Photo", maxLines = 1) }
+        // Camera zoom: steps through the zoom pill's presets (the phone presses the pill's own button); the label is what the camera reports.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val z = camZoom
+            fun step(d: Int) {
+                val cur = camZoom
+                if (cur == null) { scope.launch { camZoom = PhoneLink.zoom(ctx, "get") }; return }
+                if (zoomBusy) return
+                val i = (cur.index + d).coerceIn(0, cur.presets.lastIndex)
+                zoomBusy = true
+                scope.launch { camZoom = PhoneLink.zoom(ctx, cur.presets[i].toString()) ?: cur; zoomBusy = false }
+            }
+            CompactButton({ step(-1) }) { Text("-") }
+            Text(if (z == null) "Zoom: ?" else "Zoom " + PhoneLink.Zoom.label(z.current), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            CompactButton({ step(1) }) { Text("+") }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             CompactButton({ seconds = (seconds - 1).coerceAtLeast(1) }) { Text("-") }
             Text("$seconds s", style = MaterialTheme.typography.titleMedium)

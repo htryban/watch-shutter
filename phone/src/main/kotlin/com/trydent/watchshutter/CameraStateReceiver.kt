@@ -13,11 +13,14 @@ class CameraStateReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_PAUSED -> PreviewSession.onCameraPaused()
             ACTION_RESUMED -> PreviewSession.onCameraResumed()
+            ACTION_VIEWFINDER_CHANGED -> PreviewSession.onViewfinder(intent.getStringExtra("rect"))
         }
     }
 
     companion object {
         const val ACTION_PAUSED = "com.trydent.cameratweaks.CAMERA_PAUSED"
         const val ACTION_RESUMED = "com.trydent.cameratweaks.CAMERA_RESUMED"
+        /** Extra "rect": "left,top,right,bottom,displayW,displayH" of the viewfinder; sent when it moves (posture, mode). */
+        const val ACTION_VIEWFINDER_CHANGED = "com.trydent.cameratweaks.VIEWFINDER_CHANGED"
     }
 }

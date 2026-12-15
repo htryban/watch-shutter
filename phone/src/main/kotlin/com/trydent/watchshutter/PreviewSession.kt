@@ -42,6 +42,9 @@ class PreviewSession private constructor(
     @Volatile private var cameraLeft = false
     /** Set by its resume broadcast: re-check the camera now instead of waiting for the next poll. */
     @Volatile private var recheck = false
+    /** The camera's viewfinder rectangle (from Camera Tweaks: pushed on change, queried when the camera (re)appears); null = unknown, stream the whole panel. */
+    @Volatile private var vf: Viewfinder? = null
+    @Volatile private var vfQuery = true
     private val thread = Thread(::run, "ws-preview")
 
     private fun run() {
@@ -53,6 +56,10 @@ class PreviewSession private constructor(
         var grab: ScreenGrabber? = null
         var video: VideoStreamer? = null
         var videoPanel = ""
+        var planned = 0 to 0          // size asked of the recorder (the encoder may have refused it and used a smaller one)
+        var sentVf: Viewfinder? = null // the rectangle the watch was last told about
+        var lastRestart = 0L
+        var jpegCropSent = false
         var quickDeaths = 0
         var end = "timeout"
         try {
@@ -106,14 +113,14 @@ class PreviewSession private constructor(
                     }
                     lastCheck = t
                 }
-                if (recheck) { recheck = false; lastCheck = 0 }
+                if (recheck) { recheck = false; lastCheck = 0; vfQuery = true }
                 if (t - lastCheck > CAMERA_CHECK_MS) {
                     lastCheck = t
                     val open = grab.cameraOpen()
                     // Fold/unfold: the camera moves to the other panel, so the recorder has to follow.
                     if (open) {
                         val p = grab.activePanel()
-                        if (p.id != grab.displayId) { grab.panel = p; Log.i(TAG, "display changed to ${p.id}") }
+                        if (p.id != grab.displayId) { grab.panel = p; vf = null; vfQuery = true; Log.i(TAG, "display changed to ${p.id}") }
                         if (video != null && p.id != videoPanel) { video.close(); video = null; PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0)) }
                     }
                     if (open != cameraOpen || !notified) {
@@ -131,10 +138,31 @@ class PreviewSession private constructor(
                     var v = video
                     if (v == null) {
                         val p = grab.panel
-                        v = VideoStreamer.start(p.id, p.w, p.h)
+                        if (vfQuery) { vfQuery = false; CameraLauncher.viewfinder()?.let { vf = it }; Log.i(TAG, "viewfinder: $vf") }
+                        val f = vf?.takeIf { it.fitsPanel(p.w, p.h) }
+                        // The rectangle is in the camera window's coordinates, which also give the recorded display's size (rotation).
+                        val (dw, dh) = if (f != null) f.dw to f.dh else p.w to p.h
+                        planned = Viewfinder.recordSize(dw, dh, f)
+                        v = VideoStreamer.start(p.id, planned.first, planned.second)
                         if (v == null) { Log.w(TAG, "screenrecord unavailable, using JPEG frames"); useVideo = false; continue }
-                        video = v; videoPanel = p.id
+                        video = v; videoPanel = p.id; lastRestart = SystemClock.elapsedRealtime()
                         PreviewProtocol.write(out, PreviewProtocol.MODE, "${v.width}x${v.height}".toByteArray())
+                        PreviewProtocol.write(out, PreviewProtocol.CROP, (f?.cropText() ?: Viewfinder.FULL).toByteArray())
+                        sentVf = f
+                        Log.i(TAG, "record ${v.width}x${v.height} for display ${dw}x$dh, viewfinder $f")
+                    }
+                    // The viewfinder moved (tent/fold/mode): tell the watch, or restart at a better size when it drifted too far.
+                    val nf = vf?.takeIf { it.fitsPanel(grab.panel.w, grab.panel.h) }
+                    if (nf != null && nf != sentVf) {
+                        if (SystemClock.elapsedRealtime() - lastRestart > 1500 && Viewfinder.needsRestart(planned, nf.dw, nf.dh, nf)) {
+                            Log.i(TAG, "viewfinder $nf needs another record size, restarting recorder")
+                            v.close(); video = null
+                            PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0))
+                            continue
+                        }
+                        sentVf = nf
+                        PreviewProtocol.write(out, PreviewProtocol.CROP, nf.cropText().toByteArray())
+                        Log.i(TAG, "viewfinder -> $nf")
                     }
                     val chunk = v.poll(40)
                     if (chunk != null && !cameraLeft) {
@@ -154,7 +182,10 @@ class PreviewSession private constructor(
                 }
                 if (video != null) { video.close(); video = null; PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0)) }
                 val (w, q) = LEVELS[level]
-                val jpg = grab.grab(w, q) ?: break
+                val jf = vf?.takeIf { it.fitsPanel(grab.panel.w, grab.panel.h) }
+                // JPEG frames are cropped here, so the watch shows them whole.
+                if (!jpegCropSent) { jpegCropSent = true; PreviewProtocol.write(out, PreviewProtocol.CROP, Viewfinder.FULL.toByteArray()) }
+                val jpg = grab.grab(w, q, jf?.norm()) ?: break
                 val tSend = SystemClock.elapsedRealtime()
                 PreviewProtocol.write(out, PreviewProtocol.FRAME, jpg)
                 val now = SystemClock.elapsedRealtime()
@@ -313,6 +344,9 @@ class PreviewSession private constructor(
         /** Moto Camera Tweaks' broadcasts from inside the camera: it paused (leaving the screen) or resumed. */
         fun onCameraPaused() { current?.cameraLeft = true }
         fun onCameraResumed() { current?.recheck = true }
+
+        /** Camera Tweaks pushed a new viewfinder rectangle ("l,t,r,b,displayW,displayH"). */
+        fun onViewfinder(rect: String?) { Viewfinder.parse(rect)?.let { current?.vf = it } }
 
         /** Abort the running countdown (Back on the camera) and keep streaming as live framing. */
         fun cancel() { current?.cancelRequested = true }

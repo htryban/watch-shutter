@@ -11,6 +11,8 @@ import java.io.DataOutputStream
  *  'M' video mode: text "WxH", an H.264 stream of that size follows in 'V' messages
  *  'V' chunk of Annex-B H.264 (ends where the encoder paused, i.e. on a frame boundary)
  *  'R' the H.264 stream restarts (SPS/PPS + keyframe follow): drop partial data, flush the decoder
+ *  'C' crop: text "l,t,r,b", the part (0..1 of the frame) that shows the camera viewfinder; applies to the H.264 frame
+ *      ('0,0,1,1' for JPEG frames, which the phone has already cropped)
  *  'E' end: text "photo" | "video" | "nophoto" | "cancelled" | "timeout"
  */
 object PreviewProtocol {
@@ -27,6 +29,9 @@ object PreviewProtocol {
     /** Watch -> phone: payload "get" or 0..3 (off, on, auto, torch). Phone answers on PATH_FLASH_RESULT with the current value or "na". */
     const val PATH_FLASH = "/shutter/flash"
     const val PATH_FLASH_RESULT = "/shutter/flash/result"
+    /** Watch -> phone: payload "get" or a zoom value (e.g. "2.0"). Phone answers on PATH_ZOOM_RESULT with "current;min;max;preset,preset,..." or "na". */
+    const val PATH_ZOOM = "/shutter/zoom"
+    const val PATH_ZOOM_RESULT = "/shutter/zoom/result"
     /** Watch -> phone: the watch cannot decode the H.264 stream; send JPEG frames instead. */
     const val PATH_NOVIDEO = "/shutter/novideo"
 
@@ -38,6 +43,7 @@ object PreviewProtocol {
     const val MODE = 'M'.code
     const val VIDEO = 'V'.code
     const val RESET = 'R'.code
+    const val CROP = 'C'.code
 
     fun write(out: DataOutputStream, type: Int, payload: ByteArray) {
         out.writeByte(type)
