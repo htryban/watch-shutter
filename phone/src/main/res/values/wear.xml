@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The watch app looks for a reachable node advertising this capability. -->
+    <string-array name="android_wear_capabilities">
+        <item>trydent_watch_shutter_phone</item>
+    </string-array>
+</resources>

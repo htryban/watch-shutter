@@ -1,0 +1,14 @@
+package com.trydent.watchshutter
+
+import android.content.Context
+
+/** Last-used camera facing, shared by the tile and the app. */
+object Prefs {
+    private fun sp(c: Context) = c.getSharedPreferences("shutter", Context.MODE_PRIVATE)
+    fun front(c: Context) = sp(c).getBoolean("front", false)
+    fun setFront(c: Context, v: Boolean) = sp(c).edit().putBoolean("front", v).apply()
+    fun video(c: Context) = sp(c).getBoolean("video", false)
+    fun setVideo(c: Context, v: Boolean) = sp(c).edit().putBoolean("video", v).apply()
+    fun delay(c: Context) = sp(c).getInt("delay", 5)
+    fun setDelay(c: Context, v: Int) = sp(c).edit().putInt("delay", v).apply()
+}
