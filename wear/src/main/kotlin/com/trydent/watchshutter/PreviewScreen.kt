@@ -201,9 +201,9 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
       val pageHeight = maxHeight
       Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = phase == Phase.Framing).rotaryScrollable(RotaryScrollableDefaults.behavior(scroll), focus)) {
     Box(Modifier.fillMaxWidth().height(pageHeight)) {
-        // Hardware-decoded viewfinder, scaled by [zoom] (fill / medium / whole screen); tap the preview to cycle.
+        // Hardware-decoded viewfinder, scaled by [zoom] (fill / medium / whole screen / inside the circle); tap the preview to cycle.
         BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()
-            .clickable(enabled = phase != Phase.Review, indication = null, interactionSource = null) { zoom = (zoom + 1) % 3; Prefs.setZoom(ctx, zoom) }) {
+            .clickable(enabled = phase != Phase.Review, indication = null, interactionSource = null) { zoom = (zoom + 1) % 4; Prefs.setZoom(ctx, zoom) }) {
             val density = LocalDensity.current
             val vs = videoSize
             val (cw, ch) = if (vs == null) 1.dp to 1.dp else {
@@ -302,11 +302,19 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     }
 }
 
-/** Scale for the viewfinder: 0 fills the screen (crop), 2 shows the whole phone screen (fit), 1 is halfway between. */
+/**
+ * Scale for the viewfinder: 0 fills the screen (crop), 1 is halfway to 2, 2 fits the phone screen into the watch's
+ * square (the round display still clips its corners), 3 fits it inside the circle so nothing at all is cut off.
+ */
 private fun zoomScale(boxW: Float, boxH: Float, w: Float, h: Float, zoom: Int): Float {
     val fill = maxOf(boxW / w, boxH / h)
     val fit = minOf(boxW / w, boxH / h)
-    return when (zoom) { 0 -> fill; 2 -> fit; else -> kotlin.math.sqrt(fill * fit) }
+    return when (zoom) {
+        0 -> fill
+        2 -> fit
+        3 -> minOf(boxW, boxH) / kotlin.math.hypot(w, h)
+        else -> kotlin.math.sqrt(fill * fit)
+    }
 }
 
 /** The same zoom levels for the JPEG fallback frames. */

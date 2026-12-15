@@ -46,7 +46,7 @@ How it works: the viewfinder is a hardware H.264 stream. The phone runs `screenr
 Wear `ChannelClient` stream. The size keeps the panel's aspect ratio with the short side 360 px and both sides multiples
 of 8 (360x840 on the outer panel, 360x400 on the inner one); if the encoder refuses it, 272 and then 192 px are tried.
 The watch parses the NAL units and feeds them to a `MediaCodec` ("video/avc", low-latency flag) that renders to a
-`TextureView`, scaled to one of three zoom levels (fill the round screen, medium, or the whole phone screen; tap the preview to switch, remembered); output buffers are rendered immediately, ignoring timestamps.
+`TextureView`, scaled to one of three zoom levels (fill the round screen, medium, the whole phone screen, or the whole phone screen inside the circle; tap the preview to switch, remembered); output buffers are rendered immediately, ignoring timestamps.
 Measured on the watch: 20-40+ decoded fps (screenrecord only emits frames when the picture changes), about 10-20 ms
 from receiving a frame to rendering it, 40-70 KB/s over Bluetooth. The recorder is started as
 `su -c "echo $$; exec screenrecord ..."` so the app knows its pid and kills exactly that process (SIGINT, then SIGKILL)
@@ -60,7 +60,7 @@ decoder (it posts `/shutter/novideo`), the phone switches to the old path: root 
 long-lived shell, cropped to 4:3, 320 px JPEG frames, about 4 fps, stepping down to 128 px when sends are slow.
 Of the foldable's two panels the one whose `dumpsys display` state is ON is captured, and that is re-checked about
 once a second so folding/unfolding moves the recorder to the other panel. Frames are only sent while `com.motorola.camera5` is the resumed activity;
-otherwise the watch shows "Camera not open on the phone". Streaming stops when the shot fires, the watch screen closes,
+otherwise the watch shows "Camera not open on the phone". With [Moto Camera Tweaks](https://github.com/htryban/moto-camera-tweaks) installed the camera reports when it pauses, so the stream stops before another app is shown; without it the phone checks twice a second. Streaming stops when the shot fires, the watch screen closes,
 Cancel is pressed, or after 30 s (120 s when only framing). A foreground-service notification keeps the app from being
 frozen meanwhile. The photo is found by polling DCIM/Camera (including the camera's `.pending-*` files) for a file newer
 than the request.

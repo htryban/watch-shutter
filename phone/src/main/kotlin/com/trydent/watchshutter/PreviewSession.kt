@@ -38,6 +38,10 @@ class PreviewSession private constructor(
     /** H.264 via screenrecord; falls back to JPEG screencap frames when it cannot start or the watch cannot decode it. */
     @Volatile private var useVideo = true
     @Volatile private var pendingFire: ShutterRequest? = null
+    /** Set by Moto Camera Tweaks' pause broadcast: the camera is leaving the screen, stop streaming right now. */
+    @Volatile private var cameraLeft = false
+    /** Set by its resume broadcast: re-check the camera now instead of waiting for the next poll. */
+    @Volatile private var recheck = false
     private val thread = Thread(::run, "ws-preview")
 
     private fun run() {
@@ -88,7 +92,21 @@ class PreviewSession private constructor(
                 val r = req
                 val limit = if (r == null) LIVE_LIMIT_MS - (t - liveT0) else minOf(r.delaySeconds * 1000L + SHUTTER_MARGIN_MS, HARD_LIMIT_MS) - (t - shotT0)
                 if (limit <= 0) break
-                // Only the Moto camera in front is worth streaming; checked about once a second.
+                // Only the Moto camera in front is worth streaming. Camera Tweaks reports pause/resume at once; without
+                // it, this falls back to polling about twice a second.
+                if (cameraLeft) {
+                    cameraLeft = false
+                    if (cameraOpen) {
+                        cameraOpen = false
+                        video?.close(); video = null
+                        PreviewProtocol.write(out, PreviewProtocol.NO_CAMERA, ByteArray(0))
+                        PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0))
+                        out.flush()
+                        Log.i(TAG, "camera paused: stream stopped")
+                    }
+                    lastCheck = t
+                }
+                if (recheck) { recheck = false; lastCheck = 0 }
                 if (t - lastCheck > CAMERA_CHECK_MS) {
                     lastCheck = t
                     val open = grab.cameraOpen()
@@ -119,7 +137,7 @@ class PreviewSession private constructor(
                         PreviewProtocol.write(out, PreviewProtocol.MODE, "${v.width}x${v.height}".toByteArray())
                     }
                     val chunk = v.poll(40)
-                    if (chunk != null) {
+                    if (chunk != null && !cameraLeft) {
                         val ts = SystemClock.elapsedRealtime()
                         PreviewProtocol.write(out, PreviewProtocol.VIDEO, chunk)
                         frames++; bytes += chunk.size
@@ -223,7 +241,7 @@ class PreviewSession private constructor(
         private const val DCIM = "/sdcard/DCIM/Camera"
         const val HARD_LIMIT_MS = 30_000L
         private const val LIVE_LIMIT_MS = 120_000L
-        private const val CAMERA_CHECK_MS = 1_000L
+        private const val CAMERA_CHECK_MS = 500L
         private const val SHUTTER_MARGIN_MS = 1_200L
         private const val PHOTO_WAIT_MS = 35_000L   // HDR processing can keep the file in .pending for ~20 s
         private const val FRAME_INTERVAL_MS = 220L   // ~4.5 fps ceiling; screencap itself needs ~200 ms
@@ -291,6 +309,10 @@ class PreviewSession private constructor(
 
         /** Stop streaming (watch screen closed); the shot itself is left alone. */
         fun stop() { current?.stop() }
+
+        /** Moto Camera Tweaks' broadcasts from inside the camera: it paused (leaving the screen) or resumed. */
+        fun onCameraPaused() { current?.cameraLeft = true }
+        fun onCameraResumed() { current?.recheck = true }
 
         /** Abort the running countdown (Back on the camera) and keep streaming as live framing. */
         fun cancel() { current?.cancelRequested = true }

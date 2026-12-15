@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 
@@ -15,6 +16,20 @@ import android.os.IBinder
  */
 class PreviewService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
+
+    // Camera pause/resume from Moto Camera Tweaks, only while a session runs (so the camera never wakes this app).
+    private val cameraState = CameraStateReceiver()
+
+    override fun onCreate() {
+        super.onCreate()
+        val f = IntentFilter().apply { addAction(CameraStateReceiver.ACTION_PAUSED); addAction(CameraStateReceiver.ACTION_RESUMED) }
+        registerReceiver(cameraState, f, Context.RECEIVER_EXPORTED)
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(cameraState) }
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
