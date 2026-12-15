@@ -2,7 +2,12 @@ package com.trydent.watchshutter
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
@@ -79,6 +85,18 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
     var previewOn by remember { mutableStateOf(Prefs.preview(ctx)) }
     // Flash as the camera reports it: 0 off, 1 on, 2 auto, 3 torch; -2 not asked yet, -1 unavailable.
     var flash by remember { mutableIntStateOf(-2) }
+    // H.264 mode: the phone announced a video size ('M'); null while it sends JPEG frames.
+    var videoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val decoder = remember {
+        VideoDecoder(
+            onFrame = { noCamera = false; if (phase == Phase.Connecting) phase = Phase.Framing },
+            onFail = { why ->
+                // Ask the phone for JPEG frames instead; they arrive as 'F' messages.
+                videoSize = null
+                scope.launch { PhoneLink.post(ctx, PreviewProtocol.PATH_NOVIDEO) }
+            },
+        )
+    }
     val scroll = rememberScrollState()
     val focus = remember { FocusRequester() }
 
@@ -96,7 +114,14 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
                             when (t) {
                                 PreviewProtocol.START -> { endAt = System.currentTimeMillis() + String(b).toLong(); phase = Phase.Counting }
                                 PreviewProtocol.NO_CAMERA -> noCamera = true
+                                PreviewProtocol.MODE -> String(b).split('x').let { p ->
+                                    val w = p[0].toInt(); val h = p[1].toInt()
+                                    decoder.configure(w, h); videoSize = w to h
+                                }
+                                PreviewProtocol.VIDEO -> decoder.feed(b)
+                                PreviewProtocol.RESET -> decoder.reset()
                                 PreviewProtocol.FRAME -> {
+                                    videoSize = null
                                     BitmapFactory.decodeByteArray(b, 0, b.size)?.let { frame = it; noCamera = false }
                                     if (phase == Phase.Connecting) phase = Phase.Framing
                                 }
@@ -126,6 +151,7 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
         client.registerChannelCallback(cb)
         onDispose {
             client.unregisterChannelCallback(cb)
+            decoder.release()
             channel?.let { client.close(it) }
             // Streaming only: a shot that is already counting down still happens (Cancel is the explicit abort).
             if (phase != Phase.Review && phase != Phase.Ended) scope.launch { PhoneLink.post(ctx, PreviewProtocol.PATH_STOP) }
@@ -173,8 +199,36 @@ fun PreviewScreen(start: PreviewStart, onDone: () -> Unit, onAgain: () -> Unit) 
       val pageHeight = maxHeight
       Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = phase == Phase.Framing).rotaryScrollable(RotaryScrollableDefaults.behavior(scroll), focus)) {
     Box(Modifier.fillMaxWidth().height(pageHeight)) {
+        // Hardware-decoded viewfinder (centre-cropped to fill, like ContentScale.Crop for the JPEG frames).
+        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+            val density = LocalDensity.current
+            val vs = videoSize
+            val (cw, ch) = if (vs == null) 1.dp to 1.dp else {
+                val sc = maxOf(constraints.maxWidth.toFloat() / vs.first, constraints.maxHeight.toFloat() / vs.second)
+                with(density) { (vs.first * sc).toDp() to (vs.second * sc).toDp() }
+            }
+            AndroidView(
+                factory = { c ->
+                    TextureView(c).apply {
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            private var surface: Surface? = null
+                            override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                surface = Surface(st).also { decoder.setSurface(it) }
+                            }
+                            override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                            override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                decoder.setSurface(null); surface?.release(); surface = null; return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.Center).requiredSize(cw, ch),
+            )
+        }
+        if (phase == Phase.Review || noCamera) Box(Modifier.fillMaxSize().background(Color.Black))
         val shown = if (phase == Phase.Review) photo else frame
-        if (shown != null && !(noCamera && phase != Phase.Review)) {
+        if (shown != null && !(noCamera && phase != Phase.Review) && (videoSize == null || phase == Phase.Review)) {
             Image(
                 shown.asImageBitmap(), null, Modifier.fillMaxSize(),
                 contentScale = if (phase == Phase.Review) ContentScale.Fit else ContentScale.Crop,

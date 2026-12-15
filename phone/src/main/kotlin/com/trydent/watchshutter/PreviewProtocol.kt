@@ -8,6 +8,9 @@ import java.io.DataOutputStream
  *  'S' start: text "remaining-ms" until the shutter fires (watch starts its countdown)
  *  'N' the Moto camera is not the open app: no frames right now (empty payload)
  *  'F' viewfinder frame (JPEG)       'P' review photo (JPEG)
+ *  'M' video mode: text "WxH", an H.264 stream of that size follows in 'V' messages
+ *  'V' chunk of Annex-B H.264 (ends where the encoder paused, i.e. on a frame boundary)
+ *  'R' the H.264 stream restarts (SPS/PPS + keyframe follow): drop partial data, flush the decoder
  *  'E' end: text "photo" | "video" | "nophoto" | "cancelled" | "timeout"
  */
 object PreviewProtocol {
@@ -24,12 +27,17 @@ object PreviewProtocol {
     /** Watch -> phone: payload "get" or 0..3 (off, on, auto, torch). Phone answers on PATH_FLASH_RESULT with the current value or "na". */
     const val PATH_FLASH = "/shutter/flash"
     const val PATH_FLASH_RESULT = "/shutter/flash/result"
+    /** Watch -> phone: the watch cannot decode the H.264 stream; send JPEG frames instead. */
+    const val PATH_NOVIDEO = "/shutter/novideo"
 
     const val START = 'S'.code
     const val FRAME = 'F'.code
     const val PHOTO = 'P'.code
     const val NO_CAMERA = 'N'.code
     const val END = 'E'.code
+    const val MODE = 'M'.code
+    const val VIDEO = 'V'.code
+    const val RESET = 'R'.code
 
     fun write(out: DataOutputStream, type: Int, payload: ByteArray) {
         out.writeByte(type)

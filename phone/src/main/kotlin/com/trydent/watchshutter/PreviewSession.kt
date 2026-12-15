@@ -35,6 +35,8 @@ class PreviewSession private constructor(
     @Volatile private var liveT0 = 0L
     /** The shot being counted down; null while only framing (live mode). */
     @Volatile private var req: ShutterRequest? = initial
+    /** H.264 via screenrecord; falls back to JPEG screencap frames when it cannot start or the watch cannot decode it. */
+    @Volatile private var useVideo = true
     @Volatile private var pendingFire: ShutterRequest? = null
     private val thread = Thread(::run, "ws-preview")
 
@@ -45,6 +47,9 @@ class PreviewSession private constructor(
         var sinceSec = System.currentTimeMillis() / 1000 - 2
         var sink: Sink? = null
         var grab: ScreenGrabber? = null
+        var video: VideoStreamer? = null
+        var videoPanel = ""
+        var quickDeaths = 0
         var end = "timeout"
         try {
             sink = openSink()
@@ -87,13 +92,49 @@ class PreviewSession private constructor(
                 if (t - lastCheck > CAMERA_CHECK_MS) {
                     lastCheck = t
                     val open = grab.cameraOpen()
+                    // Fold/unfold: the camera moves to the other panel, so the recorder has to follow.
+                    if (open) {
+                        val p = grab.activePanel()
+                        if (p.id != grab.displayId) { grab.panel = p; Log.i(TAG, "display changed to ${p.id}") }
+                        if (video != null && p.id != videoPanel) { video.close(); video = null; PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0)) }
+                    }
                     if (open != cameraOpen || !notified) {
                         cameraOpen = open; notified = true
                         if (!open) PreviewProtocol.write(out, PreviewProtocol.NO_CAMERA, ByteArray(0))
                         Log.i(TAG, "camera open=$open")
                     }
                 }
-                if (!cameraOpen) { Thread.sleep(250); continue }
+                if (!cameraOpen) {
+                    // Nothing to show: stop the recorder; a fresh one (SPS/PPS + keyframe) starts when the camera is back.
+                    if (video != null) { video.close(); video = null; PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0)) }
+                    Thread.sleep(250); continue
+                }
+                if (useVideo) {
+                    var v = video
+                    if (v == null) {
+                        val p = grab.panel
+                        v = VideoStreamer.start(p.id, p.w, p.h)
+                        if (v == null) { Log.w(TAG, "screenrecord unavailable, using JPEG frames"); useVideo = false; continue }
+                        video = v; videoPanel = p.id
+                        PreviewProtocol.write(out, PreviewProtocol.MODE, "${v.width}x${v.height}".toByteArray())
+                    }
+                    val chunk = v.poll(40)
+                    if (chunk != null) {
+                        val ts = SystemClock.elapsedRealtime()
+                        PreviewProtocol.write(out, PreviewProtocol.VIDEO, chunk)
+                        frames++; bytes += chunk.size
+                        val sendMs = SystemClock.elapsedRealtime() - ts
+                        if (frames % 30 == 1) Log.i(TAG, "video chunk $frames ${chunk.size}B send=${sendMs}ms")
+                    }
+                    if (v.overflow || v.ended) {
+                        Log.i(TAG, if (v.overflow) "video backlog, restarting recorder" else "recorder ended, restarting")
+                        if (SystemClock.elapsedRealtime() - v.startedAt < 1500 && ++quickDeaths >= 3) { useVideo = false }
+                        v.close(); video = null
+                        PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0))
+                    }
+                    continue
+                }
+                if (video != null) { video.close(); video = null; PreviewProtocol.write(out, PreviewProtocol.RESET, ByteArray(0)) }
                 val (w, q) = LEVELS[level]
                 val jpg = grab.grab(w, q) ?: break
                 val tSend = SystemClock.elapsedRealtime()
@@ -110,6 +151,7 @@ class PreviewSession private constructor(
             }
             val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
             Log.i(TAG, "stream done: $frames frames, ${bytes / 1024} KB in ${"%.1f".format(secs)} s (%.1f fps)".format(frames / secs))
+            video?.close(); video = null
             grab.close(); grab = null
             val r = req
             if (!end.startsWith("error")) end = when {
@@ -126,6 +168,7 @@ class PreviewSession private constructor(
             Log.w(TAG, "session ended: $e")
         } finally {
             Log.i(TAG, "end=$end")
+            runCatching { video?.close() }
             runCatching { grab?.close() }
             runCatching { sink?.close() }
             if (current === this) { current = null; PreviewService.stop(appCtx) }
@@ -242,6 +285,9 @@ class PreviewSession private constructor(
             s.pendingFire = req
             return true
         }
+
+        /** The watch cannot decode H.264: switch the running session to JPEG frames. */
+        fun noVideo() { current?.useVideo = false }
 
         /** Stop streaming (watch screen closed); the shot itself is left alone. */
         fun stop() { current?.stop() }

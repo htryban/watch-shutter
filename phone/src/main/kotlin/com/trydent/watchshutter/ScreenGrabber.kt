@@ -25,7 +25,20 @@ class ScreenGrabber : Closeable {
     private var raw = ByteArray(0)
     private var src: Bitmap? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    val displayId: String = activeDisplayId(this)
+    @Volatile var panel: Panel = activePanel()
+    val displayId: String get() = panel.id
+
+    /** A physical panel: SurfaceFlinger id and native size. */
+    data class Panel(val id: String, val w: Int, val h: Int)
+
+    /** Re-reads which panel is ON (fold/unfold changes it). */
+    fun activePanel(): Panel {
+        val dump = run("dumpsys display | grep DisplayDeviceInfo")
+        val on = DEVICE_INFO.findAll(dump).filter { it.groupValues[4] == "ON" }
+            .map { Panel(it.groupValues[1], it.groupValues[2].toInt(), it.groupValues[3].toInt()) }.toList()
+        Log.i(TAG, "display ON: $on")
+        return on.firstOrNull() ?: Panel(OUTER, 1080, 2520)
+    }
 
     /** One frame, scaled to [width] px wide, JPEG quality [quality]. [cropRatio] caps height/width (centre crop). */
     fun grab(width: Int, quality: Int, cropRatio: Float = 4f / 3f): ByteArray? {
@@ -89,14 +102,6 @@ class ScreenGrabber : Closeable {
     companion object {
         private const val TAG = "WS.Grab"
         private const val OUTER = "4630947043778501780"
-        private val DEVICE_INFO = Regex("""DisplayDeviceInfo\{.*?uniqueId="local:(\d+)".*?, state (\w+),""")
-
-        /** The SurfaceFlinger id of the panel that is ON (outer panel if nothing can be parsed). */
-        private fun activeDisplayId(g: ScreenGrabber): String {
-            val dump = g.run("dumpsys display | grep DisplayDeviceInfo")
-            val on = DEVICE_INFO.findAll(dump).filter { it.groupValues[2] == "ON" }.map { it.groupValues[1] }.toList()
-            Log.i(TAG, "display ON: $on")
-            return on.firstOrNull() ?: OUTER
-        }
+        private val DEVICE_INFO = Regex("""DisplayDeviceInfo\{.*?uniqueId="local:(\d+)", (\d+) x (\d+),.*?, state (\w+),""")
     }
 }

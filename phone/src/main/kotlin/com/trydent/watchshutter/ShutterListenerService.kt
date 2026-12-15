@@ -9,6 +9,7 @@ class ShutterListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
         when (event.path) {
             PreviewProtocol.PATH_STOP -> return PreviewSession.stop()
+            PreviewProtocol.PATH_NOVIDEO -> { PreviewSession.noVideo(); return }
             PreviewProtocol.PATH_CANCEL -> return PreviewSession.cancel()
             PreviewProtocol.PATH_FACING -> { CameraLauncher.setFacing(String(event.data) == "front"); return }
             PreviewProtocol.PATH_FLASH -> {

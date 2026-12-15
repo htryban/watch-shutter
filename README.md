@@ -41,11 +41,25 @@ With "Preview: on" (the default, in the watch app) the watch shows what the phon
 - A few seconds after the shot the watch shows the new photo (about 450 px) with Done and Again. Video shots skip
   the review. With "Preview: off" the old send-and-close path is used.
 
-How it works: the phone keeps one root shell and runs `screencap -d <id>` (raw RGBA, about 130-200 ms a frame) on request,
-crops it to at most 4:3 around the centre, scales it to 320 px wide and sends JPEG (quality 60) frames over a Wear
-`ChannelClient` stream, about 4 fps. A frame is only requested after the previous one was sent, so nothing queues;
-if sends get slow (Bluetooth) the width and quality step down to 128 px. Of the foldable's two panels the one whose
-`dumpsys display` state is ON is captured. Frames are only sent while `com.motorola.camera5` is the resumed activity;
+How it works: the viewfinder is a hardware H.264 stream. The phone runs `screenrecord --display-id <id> --size WxH
+--bit-rate 400000 --output-format=h264 -` as root (Annex-B on stdout, no mp4) and forwards the bytes as 'V' messages on a
+Wear `ChannelClient` stream. The size keeps the panel's aspect ratio with the short side 360 px and both sides multiples
+of 8 (360x840 on the outer panel, 360x400 on the inner one); if the encoder refuses it, 272 and then 192 px are tried.
+The watch parses the NAL units and feeds them to a `MediaCodec` ("video/avc", low-latency flag) that renders to a
+`TextureView`, centre-cropped to fill the round screen; output buffers are rendered immediately, ignoring timestamps.
+Measured on the watch: 20-40+ decoded fps (screenrecord only emits frames when the picture changes), about 10-20 ms
+from receiving a frame to rendering it, 40-70 KB/s over Bluetooth. The recorder is started as
+`su -c "echo $$; exec screenrecord ..."` so the app knows its pid and kills exactly that process (SIGINT, then SIGKILL)
+on every exit path: session end, cancel-to-framing keeps it running, channel break, camera leaving the front, fold
+change. `--time-limit 180` is a last-resort safety net, and the recorder is restarted if it ends by itself.
+Backpressure: a pump thread queues what screenrecord writes; if more than 100 KB is waiting (the channel fell behind)
+the recorder is restarted, so the stream resumes with SPS/PPS and a fresh keyframe ('R' message tells the watch to drop
+partial data and recreate the decoder). Data is therefore only ever dropped at a keyframe boundary.
+Fallback: if screenrecord will not start (or dies three times within 1.5 s), or the watch cannot configure/run the
+decoder (it posts `/shutter/novideo`), the phone switches to the old path: root `screencap -d <id>` (raw RGBA) through a
+long-lived shell, cropped to 4:3, 320 px JPEG frames, about 4 fps, stepping down to 128 px when sends are slow.
+Of the foldable's two panels the one whose `dumpsys display` state is ON is captured, and that is re-checked about
+once a second so folding/unfolding moves the recorder to the other panel. Frames are only sent while `com.motorola.camera5` is the resumed activity;
 otherwise the watch shows "Camera not open on the phone". Streaming stops when the shot fires, the watch screen closes,
 Cancel is pressed, or after 30 s (120 s when only framing). A foreground-service notification keeps the app from being
 frozen meanwhile. The photo is found by polling DCIM/Camera (including the camera's `.pending-*` files) for a file newer
