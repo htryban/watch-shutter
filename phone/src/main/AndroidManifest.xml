@@ -8,6 +8,7 @@
     <!-- Package visibility so the status screen can tell whether the Moto camera is there. -->
     <queries>
         <package android:name="com.motorola.camera5" />
+        <package android:name="com.trydent.cameratweaks" />
     </queries>
 
     <application

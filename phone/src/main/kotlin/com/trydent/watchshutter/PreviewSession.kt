@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Wearable
@@ -226,19 +227,30 @@ class PreviewSession private constructor(
 
     /** (The Moto camera leaves a fresh photo as ".pending-*" for a long while, so those count too.)
      *  Polls DCIM/Camera for a photo newer than the request, waits until its size settles, returns a ~450 px JPEG. */
+    /**
+     * The photo to review: with Moto Camera Tweaks' timer burst the camera takes several, so wait for all of them (or
+     * until none has appeared for [BURST_GAP_MS]) and show the last one.
+     */
     private fun findPhoto(sinceSec: Long): ByteArray? {
-        val limit = SystemClock.elapsedRealtime() + PHOTO_WAIT_MS
+        val expected = burstSize()
+        val limit = SystemClock.elapsedRealtime() + PHOTO_WAIT_MS + (expected - 1) * BURST_GAP_MS
         var lastSeen = ""
+        var lastNewAt = 0L
         while (!stopped && SystemClock.elapsedRealtime() < limit) {
-            val line = Root.exec("f=\$(ls -t $DCIM/*.jpg $DCIM/*.heic $DCIM/.pending-* 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%Y %s %n' \"\$f\"").trim()
-            val p = line.split(' ', limit = 3)
-            val mtime = p.getOrNull(0)?.toLongOrNull()
-            if (mtime != null && mtime >= sinceSec && p.size == 3) {
-                // Same name and size twice in a row = fully written.
-                if (line == lastSeen) {
-                    val bytes = Root.cat(p[2])
+            val out = Root.exec("ls -t $DCIM/*.jpg $DCIM/*.heic $DCIM/.pending-* 2>/dev/null | head -${expected + 2} | while read f; do stat -c '%Y %s %n' \"\$f\"; done").trim()
+            val fresh = out.lines().map { it.split(' ', limit = 3) }.filter { it.size == 3 && (it[0].toLongOrNull() ?: 0) >= sinceSec }
+            val newest = fresh.firstOrNull()
+            if (newest != null) {
+                val line = newest.joinToString(" ")
+                val now = SystemClock.elapsedRealtime()
+                if (newest[2] != lastSeen.split(' ', limit = 3).getOrNull(2)) lastNewAt = now
+                // Same name and size twice in a row = fully written; then all expected shots, or a long enough pause.
+                val settled = line == lastSeen
+                val done = fresh.size >= expected || now - lastNewAt >= BURST_GAP_MS || expected <= 1
+                if (settled && done) {
+                    val bytes = Root.cat(newest[2])
                     val small = bytes?.let { shrink(it) }
-                    if (small != null) { Log.i(TAG, "review photo ${p[2]} ${bytes.size}B -> ${small.size}B"); return small }
+                    if (small != null) { Log.i(TAG, "review photo ${newest[2]} (${fresh.size}/$expected) ${bytes.size}B -> ${small.size}B"); return small }
                 }
                 lastSeen = line
             }
@@ -246,6 +258,14 @@ class PreviewSession private constructor(
         }
         Log.w(TAG, "no new photo found")
         return null
+    }
+
+    /** Photos per timed shot: Moto Camera Tweaks' camera_tweaks_timer_burst (default 5 when the module is installed). */
+    private fun burstSize(): Int {
+        val v = Settings.Global.getString(appCtx.contentResolver, "camera_tweaks_timer_burst")?.toIntOrNull()
+        if (v != null) return v.coerceIn(1, 30)
+        val installed = runCatching { appCtx.packageManager.getPackageInfo("com.trydent.cameratweaks", 0) }.isSuccess
+        return if (installed) 5 else 1
     }
 
     private fun shrink(jpeg: ByteArray): ByteArray? {
@@ -277,6 +297,7 @@ class PreviewSession private constructor(
         private const val PHOTO_WAIT_MS = 35_000L   // HDR processing can keep the file in .pending for ~20 s
         private const val FRAME_INTERVAL_MS = 220L   // ~4.5 fps ceiling; screencap itself needs ~200 ms
         private const val REVIEW_PX = 450
+        private const val BURST_GAP_MS = 6_000L   // dark scenes: ~5 s between burst shots (focus timeout)
         // (width px, JPEG quality), best first.
         private val LEVELS = listOf(320 to 60, 256 to 55, 192 to 50, 128 to 45)
 
