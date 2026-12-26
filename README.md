@@ -89,14 +89,17 @@ activities from the background.
 
 ## Install
 
+Download both APKs from the [latest release](https://github.com/htryban/watch-shutter/releases/latest): `WatchShutter-phone` for the
+phone and `WatchShutter-watch` for the watch.
+
 Phone (main user only):
 
-    adb push phone/build/outputs/apk/debug/phone-debug.apk /data/local/tmp/ws.apk
+    adb push WatchShutter-phone-v1.0.0.apk /data/local/tmp/ws.apk
     pm install --user 0 /data/local/tmp/ws.apk
 
 Watch (Developer options > Wireless debugging, pair, then):
 
-    adb -s <watch-ip:port> install wear/build/outputs/apk/debug/wear-debug.apk
+    adb -s <watch-ip:port> install WatchShutter-watch-v1.0.0.apk
 
 Then grant Watch Shutter root in your root manager, open it once on the phone (it should show
 "Root: granted"), and add the "Shutter" tile on the watch. The watch and phone apps must be signed
