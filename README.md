@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="Watch Shutter icon">
+
 # Watch Shutter
 
 Use a Pixel Watch (Wear OS) as a timed remote for the stock **Motorola camera** app. Google's own
@@ -120,7 +122,8 @@ covered work, by linking or combining it with Google Play services (or a modifie
 library), containing parts covered by the terms of the Android Software Development Kit License,
 the licensors of this program grant you additional permission to convey the resulting work.
 
-### Name
+### Name and icon
 
-The license covers the code, not the Watch Shutter name. If you publish a modified version, give it
-a different name and application ID so it isn't mistaken for this app.
+The license covers the code, not the Watch Shutter name or its icon. Use them only to refer to
+this app or in unmodified builds of it. If you publish a modified version, give it a different
+name, icon and application ID so it isn't mistaken for this app.
